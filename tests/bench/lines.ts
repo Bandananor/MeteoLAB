@@ -8,6 +8,7 @@
 // Add warmState=<file prefix> to save numbered end-of-step snapshots for rain-accretion.ts at each sample.
 // Add rainRadius=1 to trace two-moment drop births and the accretion gate through the step phases.
 // Add rainSelfCollection=1 for the native, one-step self-collection contribution at fixed rain mass.
+// Add matureFrom=<minutes> for the radar classification and profiles in bands relative to the gust front.
 import { writeFileSync } from 'node:fs'
 import { serialize } from 'node:v8'
 import { isMainThread, Worker, workerData } from 'node:worker_threads'
@@ -17,6 +18,7 @@ import { interceptOf, qsatP, rainProcesses } from '../../src/core/microphysics'
 import { exponentialMeanMass, rain2mProcesses, RHO_W } from '../../src/core/rain2m'
 import { AttachedMemory, controlBuffer, serveTasks, ThreadRunner } from '../../src/core/threads'
 import { squallGrid, squallLine } from '../../src/validation/squall'
+import { matureLine } from './lines-mature'
 import { trackRainRadius } from './rain-radius'
 
 const option = (name, d) => process.argv.slice(2).find(a => a.startsWith(`${name}=`))?.slice(name.length + 1) ?? d
@@ -150,8 +152,10 @@ if (!isMainThread) {
   const threads = Number(option('threads', 4)), t0 = performance.now()
   const profile = option('rainProfile', '0') === '1', budget = option('rainBudget', '0') === '1'
   const warmState = option('warmState', '')
+  const matureFrom = Number(option('matureFrom', Infinity))
   const selfCollection = option('rainSelfCollection', '0') === '1', radius = selfCollection || option('rainRadius', '0') === '1'
-  const jsonl = profile || budget || radius || option('jsonl', '0') === '1'
+  if (!(matureFrom >= 0)) throw new Error('matureFrom must be a non-negative number of minutes')
+  const jsonl = profile || budget || radius || Number.isFinite(matureFrom) || option('jsonl', '0') === '1'
   const options = { us: Number(option('us', 15)), depth: Number(option('depth', 2.5)), dx: Number(option('dx', 1)), hours: Number(option('hours', 4)), every: Number(option('every', 30)), speed: Number(option('speed', 12.5)), size: option('size', '288x72').split('x').map(Number), qv: Number(option('qv', 14)) }
   if ((jsonl || warmState) && (!Number.isInteger(options.every) || options.every < 1)) throw new Error('JSON lines and warm-state snapshots require a positive whole number of minutes between samples')
   let evaporatedByLevel, readRainBudget, readRainRadius
@@ -224,12 +228,14 @@ if (!isMainThread) {
       console.log(JSON.stringify({ ...s, thetaVMin, rainEvapKgPerS, frontRows,
         ...(profile ? { rainProfile: rainProfile(model, evaporatedByLevel, seconds) } : {}),
         ...(budget ? { rainBudget: readRainBudget(seconds) } : {}),
-        ...(radius ? { rainRadius: readRainRadius() } : {}) }))
+        ...(radius ? { rainRadius: readRainRadius() } : {}),
+        ...(s.minutes >= matureFrom ? { mature: matureLine(s, model) } : {}) }))
       return
     }
     const f = s.front
     const line = f ? `front ${f.km.toFixed(0)} km, speed ${f.speed.toFixed(1)}, th' ${f.thetaMin.toFixed(1)}, C ${f.c.toFixed(1)} (integral ${f.cIntegral.toFixed(1)}), H ${f.h.toFixed(1)} km, C/dU ${f.cdU25.toFixed(2)} (0-5 km ${f.cdU5.toFixed(2)}), tilt ${f.tilt.toFixed(0)} km (behind front ${f.behind15.toFixed(0)} at 1.5 km, ${f.behind6.toFixed(0)} at 6 km; y-mean w ${f.w15.toFixed(1)}, ${f.w6.toFixed(1)})` : 'no cold pool'
     console.log(`${s.minutes} min: ${line}, w max ${s.wMax.toFixed(0)}, rows ${(100 * s.rows).toFixed(0)} %, gust ${s.gust.toFixed(0)}, ${((performance.now() - t0) / 60000).toFixed(0)} min of wall time`)
   })
+  await new Promise(resolve => process.stdout.write('', resolve))
   process.exit(0)
 }
