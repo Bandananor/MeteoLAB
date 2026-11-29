@@ -63,6 +63,9 @@
 html:not(.layout-phone) .m-only { display: none !important; }
 .frame-manual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; }
 .frame-manual > .t-caption, .frame-manual > .btn { grid-column: 1 / -1; }
+.skew-editor { display: grid; gap: 8px; }
+.skew-editor__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.skew-editor .psec__hint { margin: 0; }
 .layout-phone .d-only { display: none !important; }
 
 /* ---- Instrument screens (instrument.ts): the design's .instrument shell, always dark, over the simulator. ---- */
@@ -107,6 +110,7 @@ html:not(.layout-phone) .m-only { display: none !important; }
 .layout-phone .instrument-overlay .instrument__screen { aspect-ratio: auto; height: min(100vw, 62dvh); }
 .layout-phone .skewt-app.instrument-overlay .instrument__screen { height: min(calc(100vw - 40px), 62dvh); }
 .layout-phone .instrument-overlay .instrument__screen > canvas { touch-action: pan-y; }
+.skewt-app.is-editing .instrument__screen > canvas { touch-action: none; cursor: ew-resize; }
 .layout-phone .radar-app.is-section.instrument-overlay .instrument__screen { height: min(150vw, 84dvh); }
 .layout-phone .instrument-overlay .instrument__side { position: relative; z-index: 1; overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
 

@@ -618,6 +618,13 @@ document.querySelector('#skewOpen')!.addEventListener('click', () => skewt.toggl
 let running = true
 let last = performance.now(), frameCount = 0
 const recreate = (seed?: number) => { if (FINE_GRID) config.spacing = config.domain === 'meso' ? undefined : FINE_GRID; endReplay(); useSeed(seed ?? compare.seed ?? nextSeed()); const level = sim.level; sim.dispose(); sim = Object.assign(new Atmosphere(canvas, config), view); useQuality(level); if (groundToggle.getAttribute('aria-pressed') === 'true') sim.standSuggested(OBSERVER_BACK); radar.attach(sim.model, sim.storm.rightMover); skewt.attach(sim.model); sim.placeStations(stationGrounds); selectCell(null); showDomain() }
+skewt.onApply = sounding => {
+  config.sounding = sounding; config.profile = undefined; config.weismanKlemp = undefined
+  baseScenario = null; built = null; soundingBase = { ...config }
+  syncControls(); markPreset(null); showScenario()
+  skewt.toggle(false); recreate(); running = true; updatePause()
+  note(L('Запущен опыт с профилем Skew-T', 'Running with the edited Skew-T profile'), true)
+}
 // Zones of the environment (2.4): applied from their screen, the run starts again with them.
 zonesPanel.onApply = (zones, front) => { config.zones = zones.length ? zones : undefined; config.frontLine = front ?? undefined; recreate(); markModified() }
 // Large-scale advection (2.6): changed in the left column, the run starts again with it.

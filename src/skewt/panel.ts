@@ -2,6 +2,8 @@ import { L } from '../i18n'
 import { type AtmosphereModel, columnLevels, type Environment, type ParcelIndices, dryAdiabat, environmentLevels, mixingRatioTemperature, moistAdiabat, type ParcelKind, type ParcelPath, parcelIndices, parcelPath, type SkewIndices, skewIndices, type SkewLevel, stormIndices } from '../core'
 import { help, instrumentPalette, instrumentScreen, numbers, press, readings, section } from '../instrument'
 import { MONO } from '../theme'
+import type { SimConfig, SoundingLevel } from '../core'
+import { editTemperature, prepareEditedSounding, sampleInitialSounding, temperatureHandles } from './editor'
 
 /** Pressure range of the diagram, hPa, and the temperature range along its bottom edge, °C. */
 const P_BOTTOM = 1050, P_TOP = 100, T_LEFT = -40, T_RIGHT = 50
@@ -27,6 +29,14 @@ const PAST_SHOWN = 3
 /** Where the model's virtual radiosonde goes: the selected cell (centre, motion) or nothing. */
 export interface ProbeCell { id: number; x: number; y: number; u: number; v: number }
 
+interface TemperatureDraft {
+  original: SoundingLevel[]
+  levels: SoundingLevel[]
+  handles: number[]
+  selection: number
+  undo: SoundingLevel[][]
+}
+
 /**
  * The Skew-T log-p diagram: a separate screen like the radar. Temperature falls along lines skewed 45°, pressure on a
  * log scale; dry adiabats, pseudo-adiabats and saturation mixing-ratio lines behind. The environment (temperature red,
@@ -48,29 +58,49 @@ export class SkewTPanel {
   private hover: { x: number; y: number } | null = null; private lastDraw = 0; private lastTime = -1
   /** Plot rectangle in CSS pixels (set by draw). */
   private box = { left: 0, right: 0, top: 0, bottom: 0 }
+  private draft: TemperatureDraft | null = null
+  private drag: { id: number; x: number; currentX: number; handle: number; before: SoundingLevel[] } | null = null
+  private editFrame = 0
+  onApply?: (sounding: NonNullable<SimConfig['sounding']>) => void
   open = false
 
   constructor(host: HTMLElement) {
     this.root = instrumentScreen(host, 'skewt-app', 'METEOLAB · SKEW-T LOG-P',
       `<span>${L('ЧАСТИЦА', 'PARCEL')} <b id="skewKind">ML</b></span><span>${L('ЗОНД', 'PROBE')} <b id="skewProbe">—</b></span><span>${L('СРЕДА', 'ENVIRONMENT')} <b id="skewLive">${L('ИСХОДНАЯ', 'INITIAL')}</b></span><span>T+ <b id="skewTime">00:00</b></span>`,
-      section(L('Частица', 'Parcel'), `<div class="seg seg--block seg--instrument">${(Object.keys(PARCELS) as ParcelKind[]).map(k => `<button data-kind="${k}" title="${PARCELS[k].hint}">${k.toUpperCase()}</button>`).join('')}</div><p class="psec__hint" id="skewKindHint"></p>`)
+      section(L('Начальное зондирование', 'Initial sounding'), `
+        <button class="btn" id="skewEdit">${L('Редактировать температуру', 'Edit temperature')}</button>
+        <div class="skew-editor" id="skewEditor" hidden>
+          <p class="psec__hint">${L('Перетащите точку вдоль изобары. Пунктир с точками — заданный профиль, сплошная кривая и индексы — после подготовки моделью.', 'Drag a point along its isobar. The dotted line with points is the input; the solid line and indices show the model’s prepared profile.')}</p>
+          <div class="skew-editor__row">
+            <label class="field"><span class="field__label">${L('Узел', 'Level')}</span><span class="select"><select id="skewEditLevel"></select></span></label>
+            <label class="field"><span class="field__label">${L('Температура', 'Temperature')} · °C</span><input class="input" id="skewEditTemp" type="number" min="-120" max="60" step="any" required></label>
+          </div>
+          <p class="psec__hint" id="skewEditAdjustment" hidden></p>
+          <div class="skew-editor__row">
+            <button class="btn" id="skewUndo">${L('Отменить шаг', 'Undo edit')}</button>
+            <button class="btn" id="skewReset">${L('Сбросить', 'Reset')}</button>
+          </div>
+          <button class="btn btn--primary" id="skewApply">${L('Запустить с этим профилем', 'Run with this profile')}</button>
+          <button class="btn btn--quiet" id="skewExit">${L('Выйти из редактора', 'Exit editor')}</button>
+        </div>`)
+      + section(L('Частица', 'Parcel'), `<div class="seg seg--block seg--instrument">${(Object.keys(PARCELS) as ParcelKind[]).map(k => `<button data-kind="${k}" title="${PARCELS[k].hint}">${k.toUpperCase()}</button>`).join('')}</div><p class="psec__hint" id="skewKindHint"></p>`)
       + section(L('Индексы частицы', 'Parcel indices'), '<div id="skewParcel"></div>')
       + section(L('Среда', 'Environment'), '<div id="skewEnv"></div>')
       + section(L('Зонд в модели', 'Probe in the model'), `<div class="seg seg--block seg--text seg--instrument">
           <button data-probe="inflow" title="${L(`Колонка модели в ${INFLOW_DISTANCE / 1000} км от ядра против ветра 0–1 км относительно ячейки: воздух, который ячейка сейчас вдыхает`, `A model column ${INFLOW_DISTANCE / 1000} km from the core, upwind in the cell-relative 0–1 km wind: the air the cell is breathing in now`)}">${L('в притоке', 'inflow')}</button>
           <button data-probe="core" title="${L('Колонка модели в центре восходящего ядра ячейки', 'A model column at the centre of the cell’s updraught core')}">${L('в ядре', 'core')}</button>
-          <button data-probe="none">${L('нет', 'none')}</button></div><p class="psec__hint" id="skewProbeInfo"></p>`)
+          <button data-probe="none">${L('нет', 'none')}</button></div><p class="psec__hint" id="skewProbeInfo"></p>`, 'skewProbeSection')
       + section(L('История среды', 'Environment history'), `<label class="check" title="${L('Бледные линии — живое зондирование 10, 20 и 30 модельных минут назад (от показанного момента): видно, как солнце греет пограничный слой, как уходит крышка, как холодает или сохнет воздух.', 'Faint lines — the live sounding 10, 20 and 30 model minutes earlier (than the moment shown): how the sun warms the boundary layer, how the cap goes, how the air cools or dries.')}"><input type="checkbox" id="skewPast" checked> ${L('Прошлые профили', 'Earlier profiles')}</label>
           <div class="field"><span class="field__head"><span class="field__label">${L('Момент', 'Moment')}</span><output class="field__value" id="skewMomentLabel">${L('сейчас', 'now')}</output></span><input class="range" type="range" id="skewMoment" min="0" max="0" step="1" value="0"></div>
           <canvas id="skewChart" height="120" style="width:100%;height:120px;display:block" title="${L('ML CAPE (красное) и ML CIN (синее) живого зондирования за прогон, раз в 10 модельных минут; вертикаль — показанный момент.', 'ML CAPE (red) and ML CIN (blue) of the live sounding over the run, every 10 model minutes; the vertical — the moment shown.')}"></canvas>
-          <dl class="kv" id="skewMomentIdx"></dl>`)
-      + section(L('Курсор', 'Cursor'), '<dl class="kv" id="skewCursor"></dl>')
+          <dl class="kv" id="skewMomentIdx"></dl>`, 'skewHistorySection')
+      + section(L('Курсор', 'Cursor'), '<dl class="kv" id="skewCursor"></dl>', 'skewCursorSection')
       + help(L('Изотермы наклонены на 45°, давление — в логарифмическом масштабе. Сплошные коричневые — сухие адиабаты, пунктирные зелёные — влажные, точечные — отношение смеси насыщения (г/кг). Красное — CAPE, синее — CIN; они закрашены между виртуальными температурами частицы и среды (тонкие точечные линии рядом с кривыми): влага делает воздух легче, и CAPE считается по ним. Ветер — флажки в м/с: полное перо 5, половина 2,5, флаг 25. Среда — живое зондирование: профиль модели сейчас, средний по столбцам без облаков, осадков и холодного купола (раз в модельную минуту); бледный пунктир — исходная среда. Зонд в модели (оранжевое и голубое) показывает, как гроза изменила воздух. История среды: раз в 10 модельных минут живое зондирование сохраняется — бледные линии показывают три прошлых профиля, ползунок «Момент» возвращает диаграмму и индексы к выбранному времени, график — ML CAPE (красное) и ML CIN (синее) за прогон.', 'The isotherms are skewed by 45°, the pressure is on a logarithmic scale. Solid brown — dry adiabats, dashed green — moist ones, dotted — saturation mixing ratio (g/kg). Red — CAPE, blue — CIN; they are shaded between the virtual temperatures of the parcel and the environment (the thin dotted lines beside the curves): moisture makes the air lighter, and CAPE is counted by them. The wind as barbs in m/s: a full barb 5, a half 2.5, a pennant 25. The environment is the live sounding: the model’s profile now, the mean over columns without cloud, precipitation and cold pool (once a model minute); the pale dashes — the initial environment. The probe in the model (orange and light blue) shows how the storm has changed the air. Environment history: the live sounding is kept every 10 model minutes — the faint lines show three earlier profiles, the «Moment» slider takes the diagram and indices back to the time chosen, the chart — ML CAPE (red) and ML CIN (blue) over the run.')))
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
     this.root.querySelector('.ibar__close')!.addEventListener('click', () => this.toggle(false))
     this.root.querySelectorAll<HTMLButtonElement>('[data-kind]').forEach(b => b.addEventListener('click', () => { this.kind = b.dataset.kind as ParcelKind; this.mark(); this.draw() }))
     this.root.querySelectorAll<HTMLButtonElement>('[data-probe]').forEach(b => b.addEventListener('click', () => { this.probe = b.dataset.probe as Probe; this.mark(); this.refresh(this.cell, true) }))
-    this.canvas.addEventListener('mousemove', e => { const r = this.canvas.getBoundingClientRect(); this.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; this.draw() })
+    this.canvas.addEventListener('mousemove', e => { if (this.draft) return; const r = this.canvas.getBoundingClientRect(); this.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; this.draw() })
     this.canvas.addEventListener('mouseleave', () => { this.hover = null; this.draw() })
     addEventListener('keydown', e => { if (e.key === 'Escape' && this.open) this.toggle(false) })
     addEventListener('resize', () => this.open && this.draw())
@@ -80,11 +110,13 @@ export class SkewTPanel {
       this.moment = v >= this.history.length ? -1 : v
       this.show()
     })
+    this.bindEditor()
     this.mark()
   }
 
   /** Binds the diagram to a (new) model, starting from its starting environment. */
   attach(model: AtmosphereModel) {
+    this.clearEditor()
     this.model = model
     this.start = environmentLevels(model.env, model.grid.height)
     this.column = []; this.lastTime = -1; this.history = []; this.moment = -1; this.pastLevels.clear()
@@ -114,27 +146,37 @@ export class SkewTPanel {
 
   /** The diagram's environment: the moment chosen (a kept sounding) or the live one now; its parcels and indices. */
   private show() {
+    if (this.draft) return
     const past = this.moment >= 0 ? this.history[this.moment] : null, env = past ? past.env : this.liveEnv!, info: LiveInfo = past ?? this.live
     const height = this.model!.grid.height
     this.shown = info
     const t = Math.floor(info.time / 60), clock = `T+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
     ;(this.root.querySelector('#skewMomentLabel') as HTMLElement).textContent = past ? (past.time <= 0 ? L('исходная', 'initial') : clock) : L('сейчас', 'now')
-    this.env = environmentLevels(env, height)
-    this.parcels = { sb: parcelPath(env, height, 'sb'), ml: parcelPath(env, height, 'ml'), mu: parcelPath(env, height, 'mu') }
-    this.summary = skewIndices(env, height)
-    const indices = parcelIndices(env, height), storm = stormIndices(env, indices); this.dcape = indices.dcape; this.ship = storm.ship; this.ecape = storm.ecape.ecape
+    this.showEnvironment(env, height)
     const label = info.time <= 0 ? L('ИСХОДНАЯ', 'INITIAL') : `${past ? L('ПРОШЛОЕ ', 'PAST ') : ''}T+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}, ${info.all ? L('ВСЯ ОБЛАСТЬ', 'WHOLE DOMAIN') : `${Math.round(info.quiet * 100)} % ${L('ОБЛАСТИ', 'OF THE DOMAIN')}`}`
     ;(this.root.querySelector('#skewLive') as HTMLElement).textContent = label
     if (this.open) this.draw()
   }
 
-  toggle(open = !this.open) { this.open = open; this.root.hidden = !open; if (open) this.refresh(this.cell, true) }
+  private showEnvironment(env: Environment, height: number) {
+    this.env = environmentLevels(env, height)
+    this.parcels = { sb: parcelPath(env, height, 'sb'), ml: parcelPath(env, height, 'ml'), mu: parcelPath(env, height, 'mu') }
+    this.summary = skewIndices(env, height)
+    const indices = parcelIndices(env, height), storm = stormIndices(env, indices)
+    this.dcape = indices.dcape; this.ship = storm.ship; this.ecape = storm.ecape.ecape
+  }
+
+  toggle(open = !this.open) {
+    this.open = open; this.root.hidden = !open
+    if (open) this.refresh(this.cell, true)
+    else if (this.draft) { this.clearEditor(); this.show() }
+  }
 
   /** Called every frame with the selected cell (or null): resamples the model column after new model time, ~2 times a second. */
   refresh(cell: ProbeCell | null, force = false) {
     this.cell = cell
     const m = this.model
-    if (!this.open || !m) return
+    if (!this.open || !m || this.draft) return
     const now = performance.now()
     if (!force && (m.time === this.lastTime || now - this.lastDraw < 500)) return
     this.lastTime = m.time
@@ -172,6 +214,147 @@ export class SkewTPanel {
     ;(this.root.querySelector('#skewKind') as HTMLElement).textContent = this.kind.toUpperCase()
   }
 
+  private bindEditor() {
+    const level = this.root.querySelector<HTMLSelectElement>('#skewEditLevel')!
+    const temperature = this.root.querySelector<HTMLInputElement>('#skewEditTemp')!
+    this.root.querySelector('#skewEdit')!.addEventListener('click', () => this.beginEditor())
+    this.root.querySelector('#skewExit')!.addEventListener('click', () => {
+      this.clearEditor(); this.show(); this.refresh(this.cell, true)
+      this.root.querySelector<HTMLButtonElement>('#skewEdit')!.focus()
+    })
+    this.root.querySelector('#skewApply')!.addEventListener('click', () => {
+      const draft = this.draft
+      if (!draft || draft.levels === draft.original || !temperature.reportValidity()) return
+      this.onApply?.({ name: L('Зондирование Skew-T', 'Skew-T sounding'), levels: draft.levels })
+    })
+    this.root.querySelector('#skewUndo')!.addEventListener('click', () => {
+      const prior = this.draft?.undo.pop()
+      if (prior && this.draft) { this.draft.levels = prior; this.previewEditor() }
+    })
+    this.root.querySelector('#skewReset')!.addEventListener('click', () => {
+      const draft = this.draft
+      if (!draft) return
+      draft.levels = draft.original; draft.undo.length = 0
+      this.previewEditor()
+    })
+    level.addEventListener('change', () => {
+      if (!this.draft) return
+      this.draft.selection = Number(level.value)
+      this.updateEditorControls(); this.draw()
+    })
+    const applyNumber = () => {
+      const draft = this.draft
+      if (!draft || !temperature.reportValidity()) return
+      const before = draft.levels
+      draft.levels = editTemperature(before, draft.handles, draft.selection, temperature.valueAsNumber - before[draft.handles[draft.selection]].t)
+      if (draft.levels !== before) draft.undo.push(before)
+      this.previewEditor()
+    }
+    temperature.addEventListener('change', applyNumber)
+    temperature.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyNumber() } })
+    this.canvas.addEventListener('pointerdown', e => this.beginTemperatureDrag(e))
+    this.canvas.addEventListener('pointermove', e => {
+      if (this.drag?.id !== e.pointerId) return
+      this.drag.currentX = e.clientX
+      if (!this.editFrame) this.editFrame = requestAnimationFrame(() => { this.editFrame = 0; this.updateTemperatureDrag() })
+    })
+    this.canvas.addEventListener('pointerup', e => this.endTemperatureDrag(e, false))
+    this.canvas.addEventListener('pointercancel', e => this.endTemperatureDrag(e, true))
+    this.canvas.addEventListener('lostpointercapture', e => this.endTemperatureDrag(e, true))
+  }
+
+  private beginEditor() {
+    if (!this.model || this.draft) return
+    const original = sampleInitialSounding(this.model.env, this.model.grid.height), handles = temperatureHandles(original)
+    this.draft = { original, levels: original, handles, selection: 0, undo: [] }
+    const picker = this.root.querySelector<HTMLSelectElement>('#skewEditLevel')!
+    picker.replaceChildren(...handles.map((i, k) => new Option(`${Math.round(original[i].p / 100)} ${L('гПа', 'hPa')}`, String(k))))
+    this.hover = null
+    this.showEditor(true)
+    this.previewEditor()
+    picker.focus({ preventScroll: true })
+  }
+
+  private showEditor(active: boolean) {
+    this.root.classList.toggle('is-editing', active)
+    this.root.querySelector<HTMLElement>('#skewEditor')!.hidden = !active
+    this.root.querySelector<HTMLElement>('#skewEdit')!.hidden = active
+    for (const id of ['skewProbeSection', 'skewHistorySection', 'skewCursorSection']) this.root.querySelector<HTMLElement>(`#${id}`)!.hidden = active
+  }
+
+  private clearEditor() {
+    cancelAnimationFrame(this.editFrame); this.editFrame = 0
+    const pointer = this.drag?.id
+    this.drag = null; this.draft = null
+    if (pointer !== undefined && this.canvas.hasPointerCapture(pointer)) this.canvas.releasePointerCapture(pointer)
+    this.showEditor(false)
+  }
+
+  private updateEditorControls() {
+    const draft = this.draft!
+    this.root.querySelector<HTMLSelectElement>('#skewEditLevel')!.value = String(draft.selection)
+    const t = draft.levels[draft.handles[draft.selection]].t
+    this.root.querySelector<HTMLInputElement>('#skewEditTemp')!.value = String(Number(t.toFixed(2)))
+    this.root.querySelector<HTMLButtonElement>('#skewUndo')!.disabled = !draft.undo.length || !!this.drag
+    this.root.querySelector<HTMLButtonElement>('#skewReset')!.disabled = draft.levels === draft.original || !!this.drag
+    this.root.querySelector<HTMLButtonElement>('#skewApply')!.disabled = draft.levels === draft.original || !!this.drag
+  }
+
+  private previewEditor() {
+    const draft = this.draft!, model = this.model!
+    const { env, notes } = draft.levels === draft.original ? { env: model.env, notes: [] }
+      : prepareEditedSounding(draft.levels, model.config, model.grid)
+    this.showEnvironment(env, model.grid.height)
+    this.root.querySelector('#skewLive')!.textContent = L('ПРЕДПРОСМОТР', 'PREVIEW')
+    this.root.querySelector('#skewProbe')!.textContent = '—'
+    this.root.querySelector('#skewTime')!.textContent = '00:00'
+    const adjustment = this.root.querySelector<HTMLElement>('#skewEditAdjustment')!
+    adjustment.textContent = notes.join(' ')
+    adjustment.hidden = !notes.length
+    this.updateEditorControls(); this.draw()
+  }
+
+  private beginTemperatureDrag(event: PointerEvent) {
+    const draft = this.draft
+    if (!draft || this.drag || event.button !== 0) return
+    const rect = this.canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top
+    let closest = 18, handle = -1
+    draft.handles.forEach((i, k) => {
+      const { p, t } = draft.levels[i], hx = this.X(t, p / 100), hy = this.Y(p / 100)
+      if (hx < this.box.left || hx > this.box.right || hy < this.box.top || hy > this.box.bottom) return
+      const distance = Math.hypot(x - hx, y - hy)
+      if (distance < closest) { closest = distance; handle = k }
+    })
+    if (handle < 0) return
+    event.preventDefault()
+    this.canvas.setPointerCapture(event.pointerId)
+    this.drag = { id: event.pointerId, x: event.clientX, currentX: event.clientX, handle, before: draft.levels }
+    draft.selection = handle
+    this.updateEditorControls(); this.draw()
+  }
+
+  private updateTemperatureDrag() {
+    const drag = this.drag, draft = this.draft
+    if (!drag || !draft) return
+    const degrees = (drag.currentX - drag.x) * (T_RIGHT - T_LEFT) / (this.box.right - this.box.left)
+    draft.levels = editTemperature(drag.before, draft.handles, drag.handle, Math.round(10 * degrees) / 10)
+    this.previewEditor()
+  }
+
+  private endTemperatureDrag(event: PointerEvent, discard: boolean) {
+    const drag = this.drag, draft = this.draft
+    if (!drag || drag.id !== event.pointerId || !draft) return
+    cancelAnimationFrame(this.editFrame); this.editFrame = 0
+    if (discard) draft.levels = drag.before
+    else {
+      drag.currentX = event.clientX
+      this.updateTemperatureDrag()
+      if (draft.levels !== drag.before) draft.undo.push(drag.before)
+    }
+    this.drag = null
+    this.previewEditor()
+  }
+
   // Diagram coordinates: y from log pressure, x from temperature plus the 45° skew (one pixel right per pixel up).
   private Y(p: number) { const { top, bottom } = this.box; return top + (Math.log(p) - Math.log(P_TOP)) / (Math.log(P_BOTTOM) - Math.log(P_TOP)) * (bottom - top) }
   private X(t: number, p: number) { const { left, right, bottom } = this.box; return left + (t - T_LEFT) / (T_RIGHT - T_LEFT) * (right - left) + (bottom - this.Y(p)) }
@@ -190,7 +373,7 @@ export class SkewTPanel {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, w, h); ctx.font = `11px ${MONO}`
     // Square-ish plot (the 45° skew needs equal scales), wind barbs to its right. On a narrow screen (a phone) the plot
     // takes the whole width: no heights next to the isobars and the barbs close to its edge.
-    const narrow = w < 600, probe = this.column.length > 0, reserve = narrow ? (probe ? 80 : 50) : 160, margin = narrow ? 40 : 56
+    const narrow = w < 600, probe = !this.draft && this.column.length > 0, reserve = narrow ? (probe ? 80 : 50) : 160, margin = narrow ? 40 : 56
     const size = Math.max(200, Math.min(h - (narrow ? 40 : 50), w - margin - reserve))
     this.box = { left: margin, right: margin + size, top: 18, bottom: 18 + size }
     const { left, right, top, bottom } = this.box, parcel = this.parcels[this.kind]
@@ -217,9 +400,9 @@ export class SkewTPanel {
       ctx.beginPath(); ctx.moveTo(this.X(a.tvEnv, a.p), this.Y(a.p)); ctx.lineTo(this.X(a.tv, a.p), this.Y(a.p)); ctx.lineTo(this.X(b.tv, b.p), this.Y(b.p)); ctx.lineTo(this.X(b.tvEnv, b.p), this.Y(b.p)); ctx.fill()
     }
     // The model column (thinner), the environment, the parcel.
-    if (this.column.length) { line(this.column.map(l => ({ p: l.p, t: l.td })), '#4fc3e6', 1.6); line(this.column.map(l => ({ p: l.p, t: l.t })), '#ffa040', 1.6) }
-    if (this.live.time > 0) { line(this.start.map(l => ({ p: l.p, t: l.td })), '#3f8a55', 1.3, [4, 3]); line(this.start.map(l => ({ p: l.p, t: l.t })), '#b04a3f', 1.3, [4, 3]) }
-    if (this.showPast) {
+    if (probe) { line(this.column.map(l => ({ p: l.p, t: l.td })), '#4fc3e6', 1.6); line(this.column.map(l => ({ p: l.p, t: l.t })), '#ffa040', 1.6) }
+    if (!this.draft && this.live.time > 0) { line(this.start.map(l => ({ p: l.p, t: l.td })), '#3f8a55', 1.3, [4, 3]); line(this.start.map(l => ({ p: l.p, t: l.t })), '#b04a3f', 1.3, [4, 3]) }
+    if (!this.draft && this.showPast) {
       const upto = this.moment >= 0 ? this.moment : this.history.length, shown = this.history.slice(Math.max(1, upto - PAST_SHOWN), upto)
       shown.forEach((h, k) => {
         const a = .25 + .45 * (k + 1) / shown.length, lv = this.levelsOf(h)
@@ -230,6 +413,15 @@ export class SkewTPanel {
     // The virtual temperatures, thin and dotted: the environment's beside its temperature, the parcel's beside its path.
     if (parcel) { line(parcel.path.map(q => ({ p: q.p, t: q.tvEnv })), '#ff4a3d', 1, [1, 3]); line(parcel.path.map(q => ({ p: q.p, t: q.tv })), '#e9eef0', 1, [1, 3]) }
     if (parcel) line(parcel.path, '#e9eef0', 1.4, [6, 4])
+    if (this.draft) {
+      const { levels, handles, selection } = this.draft
+      line(levels.map(l => ({ p: l.p / 100, t: l.t })), '#ff9b90', 1.5, [2, 4])
+      handles.forEach((i, k) => {
+        const { p, t } = levels[i]
+        ctx.beginPath(); ctx.arc(this.X(t, p / 100), this.Y(p / 100), k === selection ? 6 : 4, 0, 2 * Math.PI)
+        ctx.fillStyle = '#ff7769'; ctx.fill(); ctx.strokeStyle = '#ffe8e3'; ctx.lineWidth = 1.25; ctx.stroke()
+      })
+    }
     ctx.restore()
     ctx.strokeStyle = pal.gridStrong; ctx.lineWidth = 1; ctx.strokeRect(left + .5, top + .5, right - left, bottom - top)
     // Axes: isobar labels with the environment's height, temperatures along the bottom, mixing ratios at 600 hPa.
@@ -252,8 +444,9 @@ export class SkewTPanel {
     }
     this.barbs(this.env, right + (narrow ? 26 : 34), '#cfe0e5')
     if (probe) this.barbs(this.column.filter((_, k) => k % 3 === 1), right + (narrow ? 58 : 84), '#ffa040')
-    ctx.fillStyle = pal.label; ctx.fillText(L('среда', 'env.'), right + (narrow ? 8 : 22), top - 4); if (this.live.time > 0) { ctx.fillStyle = '#b04a3f'; ctx.fillText(L('- - исходная', '- - initial'), left + 6, top + 12) } if (this.column.length) { ctx.fillStyle = '#ffa040'; ctx.fillText(L('зонд', 'probe'), right + (narrow ? 48 : 72), top - 4) }
-    this.cursor(); this.side(); this.chart()
+    ctx.fillStyle = pal.label; ctx.fillText(L('среда', 'env.'), right + (narrow ? 8 : 22), top - 4); if (!this.draft && this.live.time > 0) { ctx.fillStyle = '#b04a3f'; ctx.fillText(L('- - исходная', '- - initial'), left + 6, top + 12) } if (probe) { ctx.fillStyle = '#ffa040'; ctx.fillText(L('зонд', 'probe'), right + (narrow ? 48 : 72), top - 4) }
+    this.side()
+    if (!this.draft) { this.cursor(); this.chart() }
   }
 
   /** ML CAPE and CIN of the kept soundings and now, against model time; the moment shown marked. */
@@ -332,7 +525,7 @@ export class SkewTPanel {
     if (p) (this.root.querySelector('#skewParcel') as HTMLElement).innerHTML = numbers([['CAPE', p.cape.toFixed(0), L('Дж/кг', 'J/kg')], ['CIN', p.cin.toFixed(0), L('Дж/кг', 'J/kg')]])
       + `<dl class="kv">${readings([['LI', p.li === null ? '—' : `${p.li.toFixed(1)} K`], ...(p.start > 0 ? [[L('старт', 'start'), `${p.start.toFixed(1)} ${L('км', 'km')}`] as [string, string]] : []), ['LCL', km(p.lcl, p.pLcl)], ['LFC', km(p.lfc, p.pLfc)], ['EL', km(p.el, p.pEl)]])}</dl>`
     const shownLive = this.shown, live = shownLive.time <= 0 ? L('исходная (расчёт ещё не шёл)', 'initial (the run has not started)') : shownLive.all ? L('вся область: столбцов без облаков и оттока меньше 5 %', 'the whole domain: fewer than 5 % of the columns are free of cloud and outflow') : L(`модель ${shownLive === this.live ? 'сейчас' : 'в выбранный момент'}, ${Math.round(shownLive.quiet * 100)} % области без облаков и оттока`, `the model ${shownLive === this.live ? 'now' : 'at the moment chosen'}, ${Math.round(shownLive.quiet * 100)} % of the domain free of cloud and outflow`)
-    if (s) (this.root.querySelector('#skewEnv') as HTMLElement).innerHTML = `<span class="t-caption">${live}</span><dl class="kv">${readings([
+    if (s) (this.root.querySelector('#skewEnv') as HTMLElement).innerHTML = `<span class="t-caption">${this.draft ? L('предпросмотр начальной среды', 'initial environment preview') : live}</span><dl class="kv">${readings([
       [L('влагосодержание', 'precipitable water'), `${s.pw.toFixed(0)} ${L('мм', 'mm')}`], [L('γ 0–3 км', 'γ 0–3 km'), `${s.lapse03.toFixed(1)} ${L('K/км', 'K/km')}`], [L('γ 700–500 гПа', 'γ 700–500 hPa'), `${s.lapse75.toFixed(1)} ${L('K/км', 'K/km')}`],
       ['0 °C', s.freezing === null ? '—' : `${s.freezing.toFixed(1)} ${L('км', 'km')}`], ['DCAPE', `${this.dcape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['ECAPE (MU)', `${this.ecape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], [L('сдвиг 0–6 км', 'shear 0–6 km'), `${s.shear06.toFixed(0)} ${L('м/с', 'm/s')}`], ['SHIP', this.ship.toFixed(1)]])}</dl>`
   }
