@@ -6,6 +6,7 @@ import type { SimConfig, SoundingLevel } from '../core'
 import { editTemperature, prepareEditedSounding, sampleInitialSounding, temperatureHandles } from './editor'
 import { paintHodograph, soundingWind } from './hodograph'
 import { installSkewLayout } from './layout'
+import { skewPrintContent } from './print'
 import { paintThetaE, THETA_E_MIN_PRESSURE } from './thetae'
 import { thetaE } from '../core/sounding'
 
@@ -13,6 +14,13 @@ import { thetaE } from '../core/sounding'
 const P_BOTTOM = 1050, P_TOP = 100, T_LEFT = -40, T_RIGHT = 50
 const ISOBARS = [1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100]
 const MIXING = [1, 2, 4, 7, 10, 16, 24]
+type DiagramBox = { left: number; right: number; top: number; bottom: number }
+function pressureY(p: number, { top, bottom }: DiagramBox) {
+  return top + (Math.log(p) - Math.log(P_TOP)) / (Math.log(P_BOTTOM) - Math.log(P_TOP)) * (bottom - top)
+}
+function temperatureX(t: number, p: number, box: DiagramBox) {
+  return box.left + (t - T_LEFT) / (T_RIGHT - T_LEFT) * (box.right - box.left) + (box.bottom - pressureY(p, box))
+}
 const PARCELS: Record<ParcelKind, { label: string; hint: string }> = {
   sb: { label: L('SB — от земли', 'SB — surface-based'), hint: L('Частица от земли с температурой и влажностью приземного воздуха.', 'A parcel from the ground with the temperature and humidity of the surface air.') },
   ml: { label: L('ML — перемешанный слой', 'ML — mixed layer'), hint: L('Средние θ и влажность нижних 100 гПа: устойчивее к дневным колебаниям у самой земли, обычный выбор синоптика.', 'The mean θ and humidity of the lowest 100 hPa: steadier against the daytime swings right at the ground, the forecaster’s usual choice.') },
@@ -69,7 +77,7 @@ export class SkewTPanel {
   private shown: LiveInfo = { time: 0, quiet: 1, all: false }; private liveMl: ParcelIndices['ml'] | null = null
   private hover: { x: number; y: number } | null = null; private lastDraw = 0; private lastTime = -1
   /** Plot rectangle in CSS pixels (set by draw). */
-  private box = { left: 0, right: 0, top: 0, bottom: 0 }
+  private box: DiagramBox = { left: 0, right: 0, top: 0, bottom: 0 }
   private draft: TemperatureDraft | null = null
   private drag: { id: number; x: number; currentX: number; handle: number; before: SoundingLevel[] } | null = null
   private editFrame = 0
@@ -113,7 +121,7 @@ export class SkewTPanel {
           <canvas id="skewChart" height="120" style="width:100%;height:120px;display:block" title="${L('ML CAPE (красное) и ML CIN (синее) живого зондирования за прогон, раз в 10 модельных минут; вертикаль — показанный момент.', 'ML CAPE (red) and ML CIN (blue) of the live sounding over the run, every 10 model minutes; the vertical — the moment shown.')}"></canvas>
           <dl class="kv" id="skewMomentIdx"></dl>`, 'skewHistorySection')
       + section(L('Курсор', 'Cursor'), '<dl class="kv" id="skewCursor"></dl>', 'skewCursorSection')
-      + help(L('Изотермы наклонены на 45°, давление — в логарифмическом масштабе. Сплошные коричневые — сухие адиабаты, пунктирные зелёные — влажные, точечные — отношение смеси насыщения (г/кг). Красное — CAPE, синее — CIN; они закрашены между виртуальными температурами частицы и среды (тонкие точечные линии рядом с кривыми): влага делает воздух легче, и CAPE считается по ним. Ветер — флажки в м/с: полное перо 5, половина 2,5, флаг 25. Среда — живое зондирование: профиль модели сейчас, средний по столбцам без облаков, осадков и холодного купола (раз в модельную минуту); бледный пунктир — исходная среда. Зонд в модели (оранжевое и голубое) показывает, как гроза изменила воздух. История среды: раз в 10 модельных минут живое зондирование сохраняется — бледные линии показывают три прошлых профиля, ползунок «Момент» возвращает диаграмму и индексы к выбранному времени, график — ML CAPE (красное) и ML CIN (синее) за прогон.', 'The isotherms are skewed by 45°, the pressure is on a logarithmic scale. Solid brown — dry adiabats, dashed green — moist ones, dotted — saturation mixing ratio (g/kg). Red — CAPE, blue — CIN; they are shaded between the virtual temperatures of the parcel and the environment (the thin dotted lines beside the curves): moisture makes the air lighter, and CAPE is counted by them. The wind as barbs in m/s: a full barb 5, a half 2.5, a pennant 25. The environment is the live sounding: the model’s profile now, the mean over columns without cloud, precipitation and cold pool (once a model minute); the pale dashes — the initial environment. The probe in the model (orange and light blue) shows how the storm has changed the air. Environment history: the live sounding is kept every 10 model minutes — the faint lines show three earlier profiles, the «Moment» slider takes the diagram and indices back to the time chosen, the chart — ML CAPE (red) and ML CIN (blue) over the run.')))
+      + help(L('Изотермы наклонены на 45°, давление — в логарифмическом масштабе. Сплошные коричневые — сухие адиабаты, пунктирные зелёные — влажные, точечные — отношение смеси насыщения (г/кг). Красное — CAPE, синее — CIN; они закрашены между виртуальными температурами частицы и среды (тонкие точечные линии рядом с кривыми): влага делает воздух легче, и CAPE считается по ним. Ветер — флажки в м/с: полное перо 5, половина 2,5, флаг 25. Среда — живое зондирование: профиль модели сейчас, средний по столбцам без облаков, осадков и холодного купола (раз в модельную минуту); бледный пунктир — исходная среда. Зонд в модели (оранжевое и голубое) показывает, как гроза изменила воздух. История среды: раз в 10 модельных минут живое зондирование сохраняется — бледные линии показывают три прошлых профиля, ползунок «Момент» возвращает диаграмму и индексы к выбранному времени, график — ML CAPE (красное) и ML CIN (синее) за прогон.', 'The isotherms are skewed by 45°, the pressure is on a logarithmic scale. Solid brown — dry adiabats, dashed green — moist ones, dotted — saturation mixing ratio (g/kg). Red — CAPE, blue — CIN; they are shaded between the virtual temperatures of the parcel and the environment (the thin dotted lines beside the curves): moisture makes the air lighter, and CAPE is counted by them. The wind as barbs in m/s: a full barb 5, a half 2.5, a pennant 25. The environment is the live sounding: the model’s profile now, the mean over columns without cloud, precipitation and cold pool (once a model minute); the pale dashes — the initial environment. The probe in the model (orange and light blue) shows how the storm has changed the air. Environment history: the live sounding is kept every 10 model minutes — the faint lines show three earlier profiles, the «Moment» slider takes the diagram and indices back to the time chosen, the chart — ML CAPE (red) and ML CIN (blue) over the run.')), undefined, () => this.reimaginedPrint())
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
     this.hodograph = this.root.querySelector('#skewHodograph')!
     this.root.querySelector('.ibar__close')!.addEventListener('click', () => this.toggle(false))
@@ -363,7 +371,7 @@ export class SkewTPanel {
     const rect = this.canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top
     let closest = 18, handle = -1
     draft.handles.forEach((i, k) => {
-      const { p, t } = draft.levels[i], hx = this.X(t, p / 100), hy = this.Y(p / 100)
+      const { p, t } = draft.levels[i], hx = temperatureX(t, p / 100, this.box), hy = pressureY(p / 100, this.box)
       if (hx < this.box.left || hx > this.box.right || hy < this.box.top || hy > this.box.bottom) return
       const distance = Math.hypot(x - hx, y - hy)
       if (distance < closest) { closest = distance; handle = k }
@@ -399,8 +407,6 @@ export class SkewTPanel {
   }
 
   // Diagram coordinates: y from log pressure, x from temperature plus the 45° skew (one pixel right per pixel up).
-  private Y(p: number) { const { top, bottom } = this.box; return top + (Math.log(p) - Math.log(P_TOP)) / (Math.log(P_BOTTOM) - Math.log(P_TOP)) * (bottom - top) }
-  private X(t: number, p: number) { const { left, right, bottom } = this.box; return left + (t - T_LEFT) / (T_RIGHT - T_LEFT) * (right - left) + (bottom - this.Y(p)) }
   private P(y: number) { const { top, bottom } = this.box; return Math.exp(Math.log(P_TOP) + (y - top) / (bottom - top) * (Math.log(P_BOTTOM) - Math.log(P_TOP))) }
   private T(x: number, y: number) { const { left, right, bottom } = this.box; return T_LEFT + (x - left - (bottom - y)) / (right - left) * (T_RIGHT - T_LEFT) }
 
@@ -411,20 +417,37 @@ export class SkewTPanel {
     const c = this.canvas, host = c.parentElement!, dpr = Math.min(devicePixelRatio, 2), w = host.clientWidth, h = host.clientHeight
     c.style.width = `${w}px`; c.style.height = `${h}px`
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr) }
-    const ctx = this.ctx
+    this.box = this.paintDiagram(this.ctx, w, h, dpr)
+    this.side()
+    this.drawHodograph()
+    this.drawThetaE()
+    if (!this.draft) { this.cursor(); this.chart() }
+  }
+
+  private reimaginedPrint() {
+    if (!this.root.classList.contains('is-reimagined') || !this.storm) return null
+    const pal = instrumentPalette(this.root), storm = this.storm
+    return skewPrintContent(this.root,
+      (ctx, w, h, scale) => this.paintDiagram(ctx, w, h, scale, true),
+      (ctx, w, h) => paintHodograph(ctx, w, h, this.wind, storm, pal),
+      (ctx, w, h) => paintThetaE(ctx, w, h, this.thetaProfile, pal))
+  }
+
+  private paintDiagram(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number, paper = false) {
     const pal = instrumentPalette(this.root)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, w, h); ctx.font = `11px ${MONO}`
     // Square-ish plot (the 45° skew needs equal scales), wind barbs to its right. On a narrow screen (a phone) the plot
     // takes the whole width: no heights next to the isobars and the barbs close to its edge.
-    const narrow = w < 600, probe = !this.draft && this.column.length > 0, margin = narrow ? 40 : 56
+    const narrow = w < 600, probe = !this.draft && this.column.length > 0, margin = paper ? 88 : narrow ? 40 : 56
     const reimagined = this.root.classList.contains('is-reimagined')
     const reserve = narrow ? (probe ? 80 : 50) : reimagined ? (probe ? 120 : 78) : 160
     const size = Math.max(200, Math.min(h - (narrow ? 40 : 50), w - margin - reserve))
-    this.box = { left: margin, right: margin + size, top: 18, bottom: 18 + size }
-    const { left, right, top, bottom } = this.box, parcel = this.parcels[this.kind]
+    const box = { left: margin, right: margin + size, top: 18, bottom: 18 + size }
+    const { left, right, top, bottom } = box, parcel = this.parcels[this.kind]
+    const Y = (p: number) => pressureY(p, box), X = (t: number, p: number) => temperatureX(t, p, box)
     ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip()
     const line = (pts: { p: number; t: number }[], color: string, width = 1, dash: number[] = []) => {
-      ctx.beginPath(); pts.forEach((q, k) => { const x = this.X(q.t, q.p), y = this.Y(q.p); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y) })
+      ctx.beginPath(); pts.forEach((q, k) => { const x = X(q.t, q.p), y = Y(q.p); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y) })
       ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.stroke(); ctx.setLineDash([])
     }
     const span = (from: number, to: number, f: (p: number) => number) => { const pts = []; for (let p = from; p >= to; p -= 10) pts.push({ p, t: f(p) }); return pts }
@@ -433,7 +456,7 @@ export class SkewTPanel {
     for (let th = 250; th <= 470; th += 10) line(span(P_BOTTOM, P_TOP, p => dryAdiabat(th, p)), '#3a2b20')
     for (let t0 = -16; t0 <= 36; t0 += 4) line(moistAdiabat(t0), '#1f3a26', 1, [4, 4])
     for (const r of MIXING) line(span(P_BOTTOM, 600, p => mixingRatioTemperature(r / 1000, p)), '#2b3a2f', 1, [1, 3])
-    for (const p of ISOBARS) { ctx.strokeStyle = pal.grid; ctx.beginPath(); ctx.moveTo(left, this.Y(p)); ctx.lineTo(right, this.Y(p)); ctx.stroke() }
+    for (const p of ISOBARS) { ctx.strokeStyle = pal.grid; ctx.beginPath(); ctx.moveTo(left, Y(p)); ctx.lineTo(right, Y(p)); ctx.stroke() }
     // CAPE (parcel warmer) and CIN (colder, below the LFC) between the parcel and the environment, by their virtual
     // temperatures, as CAPE is counted (the moisture makes the air lighter: ~1-2 K near the ground in summer).
     if (parcel) for (let k = 0; k + 1 < parcel.path.length; k++) {
@@ -442,7 +465,7 @@ export class SkewTPanel {
       const belowLfc = parcel.pLfc !== null && a.p > parcel.pLfc
       if (!(warm && aboveLfc) && !(!warm && belowLfc)) continue
       ctx.fillStyle = warm ? 'rgba(232,88,64,.32)' : 'rgba(70,130,220,.32)'
-      ctx.beginPath(); ctx.moveTo(this.X(a.tvEnv, a.p), this.Y(a.p)); ctx.lineTo(this.X(a.tv, a.p), this.Y(a.p)); ctx.lineTo(this.X(b.tv, b.p), this.Y(b.p)); ctx.lineTo(this.X(b.tvEnv, b.p), this.Y(b.p)); ctx.fill()
+      ctx.beginPath(); ctx.moveTo(X(a.tvEnv, a.p), Y(a.p)); ctx.lineTo(X(a.tv, a.p), Y(a.p)); ctx.lineTo(X(b.tv, b.p), Y(b.p)); ctx.lineTo(X(b.tvEnv, b.p), Y(b.p)); ctx.fill()
     }
     // The model column (thinner), the environment, the parcel.
     if (probe) { line(this.column.map(l => ({ p: l.p, t: l.td })), '#4fc3e6', 1.6); line(this.column.map(l => ({ p: l.p, t: l.t })), '#ffa040', 1.6) }
@@ -463,7 +486,7 @@ export class SkewTPanel {
       line(levels.map(l => ({ p: l.p / 100, t: l.t })), '#ff9b90', 1.5, [2, 4])
       handles.forEach((i, k) => {
         const { p, t } = levels[i]
-        ctx.beginPath(); ctx.arc(this.X(t, p / 100), this.Y(p / 100), k === selection ? 6 : 4, 0, 2 * Math.PI)
+        ctx.beginPath(); ctx.arc(X(t, p / 100), Y(p / 100), k === selection ? 6 : 4, 0, 2 * Math.PI)
         ctx.fillStyle = '#ff7769'; ctx.fill(); ctx.strokeStyle = '#ffe8e3'; ctx.lineWidth = 1.25; ctx.stroke()
       })
     }
@@ -471,39 +494,43 @@ export class SkewTPanel {
     ctx.strokeStyle = pal.gridStrong; ctx.lineWidth = 1; ctx.strokeRect(left + .5, top + .5, right - left, bottom - top)
     // Axes: isobar labels with the environment's height, temperatures along the bottom, mixing ratios at 600 hPa.
     ctx.fillStyle = pal.label
+    if (paper) ctx.textAlign = 'right'
     for (const p of ISOBARS) {
-      const z = this.heightAt(p); ctx.fillText(`${p}`, left - 34, this.Y(p) + 3)
-      if (z !== null && !narrow) { ctx.fillStyle = '#4b6670'; ctx.fillText(`${z.toFixed(1)}${L('км', 'km')}`, left - 52, this.Y(p) + 15); ctx.fillStyle = pal.label }
+      const z = this.heightAt(p), y = Y(p)
+      ctx.fillText(`${p}`, left - (paper ? 6 : 34), y + 3)
+      if (z !== null && !narrow) {
+        ctx.fillStyle = paper ? '#81959e' : '#4b6670'
+        ctx.fillText(`${z.toFixed(1)}${L('км', 'km')}`, left - (paper ? 38 : 52), y + (paper ? 3 : 15))
+        ctx.fillStyle = pal.label
+      }
     }
-    for (let t = T_LEFT; t <= T_RIGHT; t += 10) ctx.fillText(`${t}°`, this.X(t, P_BOTTOM) - 8, bottom + 13)
+    if (paper) ctx.textAlign = 'start'
+    for (let t = T_LEFT; t <= T_RIGHT; t += 10) ctx.fillText(`${t}°`, X(t, P_BOTTOM) - 8, bottom + 13)
     ctx.fillStyle = '#4f6b55'
-    for (const r of MIXING) { const x = this.X(mixingRatioTemperature(r / 1000, 600), 600); if (x > left && x < right) ctx.fillText(`${r}`, x - 3, this.Y(600) - 3) }
+    for (const r of MIXING) { const x = X(mixingRatioTemperature(r / 1000, 600), 600); if (x > left && x < right) ctx.fillText(`${r}`, x - 3, Y(600) - 3) }
     // Parcel levels and the 0 °C level, on the right edge.
     const marks: [string, number | null, string][] = parcel ? [['LCL', parcel.pLcl, '#6fb3c9'], ['LFC', parcel.pLfc, '#e0b450'], ['EL', parcel.pEl, '#e07a5f']] : []
     const freezing = this.summary?.freezing ?? null
     if (freezing !== null) marks.push(['0°C', this.pressureAt(freezing), '#3b9fc6'])
     for (const [name, p, color] of marks) {
       if (p === null) continue
-      const y = this.Y(p); ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(right - 26, y); ctx.lineTo(right, y); ctx.stroke()
+      const y = Y(p); ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(right - 26, y); ctx.lineTo(right, y); ctx.stroke()
       ctx.fillStyle = color; ctx.fillText(name, right - 28 - ctx.measureText(name).width, y + 3)
     }
-    this.barbs(this.env, right + (narrow ? 26 : 34), '#cfe0e5')
-    if (probe) this.barbs(this.column.filter((_, k) => k % 3 === 1), right + (narrow ? 58 : 84), '#ffa040')
+    this.barbs(ctx, this.env, right + (narrow ? 26 : 34), '#cfe0e5', box)
+    if (probe) this.barbs(ctx, this.column.filter((_, k) => k % 3 === 1), right + (narrow ? 58 : 84), '#ffa040', box)
     ctx.fillStyle = pal.label; ctx.fillText(L('среда', 'env.'), right + (narrow ? 8 : 22), top - 4); if (!this.draft && this.live.time > 0) { ctx.fillStyle = '#b04a3f'; ctx.fillText(L('- - исходная', '- - initial'), left + 6, top + 12) } if (probe) { ctx.fillStyle = '#ffa040'; ctx.fillText(L('зонд', 'probe'), right + (narrow ? 48 : 72), top - 4) }
     if (reimagined && !narrow) {
       const windLeft = right + (probe ? 110 : 67)
       const windRight = Math.min(w - 14, windLeft + 154)
-      if (windRight - windLeft >= 96) this.drawWindSpeed(windLeft, windRight)
+      if (windRight - windLeft >= 96) this.drawWindSpeed(ctx, windLeft, windRight, box)
     }
-    this.side()
-    this.drawHodograph()
-    this.drawThetaE()
-    if (!this.draft) { this.cursor(); this.chart() }
+    return box
   }
 
   /** Wind speed next to the barbs on the diagram's own pressure axis. */
-  private drawWindSpeed(left: number, right: number) {
-    const { ctx, box: { top, bottom } } = this
+  private drawWindSpeed(ctx: CanvasRenderingContext2D, left: number, right: number, box: DiagramBox) {
+    const { top, bottom } = box
     const pal = instrumentPalette(this.root)
     const speed = this.env.map(({ p, u, v }) => ({ p, value: Math.hypot(u, v) }))
     const step = Math.max(5, Math.ceil(Math.max(...speed.map(q => q.value)) / 15) * 5)
@@ -511,7 +538,7 @@ export class SkewTPanel {
     ctx.strokeStyle = pal.grid; ctx.fillStyle = pal.label; ctx.lineWidth = 1
     ctx.fillText(L('Ветер · м/с', 'Wind · m/s'), left + 4, top - 4)
     for (const p of ISOBARS) {
-      const y = this.Y(p)
+      const y = pressureY(p, box)
       ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke()
     }
     for (let v = 0; v <= 3 * step; v += step) {
@@ -523,8 +550,8 @@ export class SkewTPanel {
     ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip()
     ctx.beginPath()
     speed.forEach(({ p, value }, i) => {
-      if (i === 0) ctx.moveTo(x(value), this.Y(p))
-      else ctx.lineTo(x(value), this.Y(p))
+      if (i === 0) ctx.moveTo(x(value), pressureY(p, box))
+      else ctx.lineTo(x(value), pressureY(p, box))
     })
     ctx.strokeStyle = '#73bdf2'; ctx.lineWidth = 1.6; ctx.stroke(); ctx.restore()
   }
@@ -580,14 +607,13 @@ export class SkewTPanel {
   }
 
   /** Wind barbs every 50 hPa along x: full barb 5 m/s, half 2.5, pennant 25. The staff points where the wind comes from. */
-  private barbs(levels: SkewLevel[], x: number, color: string) {
-    const ctx = this.ctx
+  private barbs(ctx: CanvasRenderingContext2D, levels: SkewLevel[], x: number, color: string, box: DiagramBox) {
     ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.2
     let last = Infinity
     for (const l of levels) {
       if (l.p > P_BOTTOM || l.p < P_TOP || last - l.p < 45) continue
       last = l.p
-      const y = this.Y(l.p), speed = Math.hypot(l.u, l.v)
+      const y = pressureY(l.p, box), speed = Math.hypot(l.u, l.v)
       if (speed < 1.25) { ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.stroke(); continue }
       // Unit vector towards where the wind comes from (screen y grows downwards).
       const ux = -l.u / speed, uy = l.v / speed, len = 26, tx = x + ux * len, ty = y + uy * len, px = -uy, py = ux

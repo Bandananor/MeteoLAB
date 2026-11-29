@@ -97,6 +97,32 @@
   .instrument-print--wide img { max-height: 155mm; }
   .instrument-print footer { display: flex; justify-content: space-between; gap: 5mm; margin-top: 3mm; }
   .instrument-print footer a { color: #173d72; text-decoration: underline; }
+
+  .instrument-print:has(.skew-print) footer { margin-top: 2mm; }
+  .skew-print__profiles { display: grid; grid-template-columns: minmax(0, 33fr) minmax(0, 20fr); gap: 2mm; }
+  .skew-print__wind {
+    display: grid; grid-template-columns: repeat(3, auto 1fr); align-items: baseline;
+    gap: 1mm 3mm; margin: 0; padding: 2mm 3mm; border: 1px solid #c6cdd6; border-top: 0;
+  }
+  .skew-print__diagnostics {
+    display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, .85fr);
+    gap: 2mm; margin-top: 3mm;
+  }
+  .skew-print__diagnostics .psec {
+    display: block; min-width: 0; border: 1px solid #c6cdd6; padding: 2mm;
+  }
+  .skew-print__diagnostics .psec__title { margin: 0 0 2mm; font: 700 10pt/1.2 system-ui, sans-serif; }
+  .skew-print__diagnostics .kv {
+    grid-template-columns: minmax(0, 1fr) max-content; gap: 1mm 2mm; margin-top: 1.5mm;
+    font: 8pt/1.25 system-ui, sans-serif;
+  }
+  .skew-print__wind dd, .skew-print__diagnostics .kv dd { margin: 0; color: #151b24; font-weight: 600; }
+  .skew-print__diagnostics .kv dt, .skew-print__diagnostics .t-caption { color: #424d5c; }
+  .skew-print__diagnostics .t-caption { display: block; font: 8pt/1.25 system-ui, sans-serif; }
+  .skew-print__diagnostics .skew-parcels { margin: 0; font: 8pt/1.25 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  .skew-print__diagnostics .skew-parcels :is(th, td) { padding: 1mm .6mm; border-color: #d2d8e0; }
+  .skew-print__diagnostics .skew-parcels thead :is(th, small) { color: #424d5c; }
+  .skew-print__diagnostics .skew-parcels .is-selected { font-weight: 700; color: #173d72; }
 }
 @media (max-width: 760px) {
   .instrument { grid-template-rows: 52px minmax(0,1fr); }

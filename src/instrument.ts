@@ -6,7 +6,7 @@ import { mediaStamp, stampPngBlob } from './export/stamp'
 import type { MesoStrength } from './core'
 
 /** Builds a hidden instrument screen in `host`; `screen` goes over its canvas, `side` is the side panel's markup. */
-export function instrumentScreen(host: HTMLElement, kind: string, name: string, fields: string, side: string, screen = '') {
+export function instrumentScreen(host: HTMLElement, kind: string, name: string, fields: string, side: string, screen = '', printContent?: () => HTMLElement | null) {
   const root = document.createElement('div')
   root.className = `instrument instrument-overlay ${kind}`; root.dataset.theme = 'dark'; root.hidden = true
   root.innerHTML = `
@@ -14,7 +14,7 @@ export function instrumentScreen(host: HTMLElement, kind: string, name: string, 
     <div class="instrument__body"><div class="instrument__screen"><canvas></canvas>${screen}</div><aside class="instrument__side">${side}</aside></div>`
   host.appendChild(root)
   root.querySelector('.ibar__snap')!.addEventListener('click', () => snapshot(root, kind.replace(/-app$/, '')))
-  root.querySelector('.ibar__print')!.addEventListener('click', () => { void printInstrument(root) })
+  root.querySelector('.ibar__print')!.addEventListener('click', () => { void printInstrument(root, printContent) })
   return root
 }
 
@@ -46,13 +46,15 @@ function snapshot(root: HTMLElement, name: string) {
 }
 
 /** Prepare a printable copy before the browser switches to its print layout. */
-async function printInstrument(root: HTMLElement) {
+async function printInstrument(root: HTMLElement, printContent?: () => HTMLElement | null) {
   if (document.querySelector('.instrument-print')) return
-  const canvas = instrumentImage(root)
-  if (!canvas) return
+  const content = printContent?.()
+  const canvas = content ? null : instrumentImage(root)
+  if (!content && !canvas) return
 
   const page = document.createElement('article')
-  page.className = canvas.width > canvas.height ? 'instrument-print instrument-print--wide' : 'instrument-print'
+  page.className = 'instrument-print'
+  page.classList.toggle('instrument-print--wide', !!content || (canvas !== null && canvas.width > canvas.height))
   const title = document.createElement('h1')
   title.textContent = root.querySelector('.ibar__name')!.textContent
   const fields = document.createElement('p')
@@ -63,11 +65,8 @@ async function printInstrument(root: HTMLElement) {
     fields.appendChild(label)
   }
 
-  const image = new Image()
-  image.alt = title.textContent ?? ''
-  image.src = canvas.toDataURL('image/png')
   const footer = document.createElement('footer')
-  const stamp = mediaStamp(image.alt)
+  const stamp = mediaStamp(title.textContent ?? '')
   footer.append(stamp.Software)
   if (stamp.Comment) {
     const link = document.createElement('a')
@@ -76,11 +75,19 @@ async function printInstrument(root: HTMLElement) {
     footer.appendChild(link)
   }
 
-  page.append(title, fields, image, footer)
+  page.append(title, fields)
+  if (content) page.appendChild(content)
+  else if (canvas) {
+    const image = new Image()
+    image.alt = title.textContent ?? ''
+    image.src = canvas.toDataURL('image/png')
+    page.appendChild(image)
+  }
+  page.appendChild(footer)
   document.body.appendChild(page)
   const remove = () => page.remove()
   try {
-    await image.decode()
+    await Promise.all([...page.querySelectorAll('img')].map(image => image.decode()))
     window.addEventListener('afterprint', remove, { once: true })
     window.print()
   } catch {
