@@ -14,6 +14,15 @@ describe('shared links and CSV (src/share.ts)', () => {
     expect(decodeSettings(encodeSettings({ ...base, domain: 'custom', domainSize: [72, 54] }, base, null), NAMES)!.values).toEqual({ domain: 'custom', domainSize: [72, 54] })
   })
 
+  it('preserves a signed manual vector and an explicit return to auto over a preset vector', () => {
+    const base: SimConfig = { ...SUMMER_DAY, frameMotion: [8, 4] }
+    const manual = { ...base, frameMotion: [-12.5, 17.25] as const }
+    expect(decodeSettings(encodeSettings(manual, base, NAMES[0]), NAMES)?.values.frameMotion).toEqual([-12.5, 17.25])
+    const auto = { ...base, frameMotion: null }
+    expect(decodeSettings(encodeSettings(auto, base, NAMES[0]), NAMES)?.values).toEqual({ frameMotion: null })
+    expect(cleanSettings({ frameMotion: null, domainSize: null })).toEqual({ frameMotion: null })
+  })
+
   it('carries a moving front, and drops a broken one', () => {
     const base: SimConfig = { ...SUMMER_DAY }, frontLine = { kind: 'cold' as const, contrast: 6, depth: 1.5, slope: 80, speed: 8, heading: 90, start: -15 }
     expect(decodeSettings(encodeSettings({ ...base, frontLine }, base, null), NAMES)!.values).toEqual({ frontLine })

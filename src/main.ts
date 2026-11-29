@@ -210,7 +210,16 @@ app.innerHTML = `<div class="app">
         ${group(L('Процессы: выключить для опыта', 'Processes: switch off for an experiment'), `<p class="t-caption">${L('Снимите флажок — расчёт перезапустится без этого процесса. Так видно, что он даёт грозе: сравните с обычным прогоном (Эксперименты → Сравнение A/B).', 'Untick one and the run restarts without that process. So you see what it gives the storm: compare with an ordinary run (Experiments → A/B comparison).')}</p><label class="check" title="${L('Без него дождь не испаряется под облаком: нет испарительного холода, отток и порывы слабеют, гроза дольше питается тёплым воздухом. Классический опыт о роли оттока (испарение облачной воды и таяние остаются)', 'Without it rain does not evaporate under the cloud: no evaporative cold, the outflow and gusts weaken, the storm feeds on warm air longer. The classic experiment on the outflow’s role (cloud water still evaporates, ice still melts)')}"><input type="checkbox" data-process="evaporation" checked> ${L('Испарение дождя', 'Rain evaporation')}${RESTART}</label><label class="check" title="${L('Без неё дождь, снег, крупа и град не тянут воздух вниз своим весом (облачная вода и лёд — тянут): восходящий поток сильнее, нисходящий в ядре слабее. Динамика при этом считается на процессоре', 'Without it rain, snow, graupel and hail do not drag the air down with their weight (cloud water and ice still do): a stronger updraught, a weaker downdraught in the core. The dynamics then runs on the processor')}"><input type="checkbox" data-process="loading" checked> ${L('Нагрузка осадками', 'Precipitation loading')}${RESTART}</label><label class="check" title="${L('Без неё ветер грозы не поворачивает вправо (в северном полушарии) за час-другой: на часовых масштабах суперячейки почти та же, разница видна в долгих линиях и оттоках', 'Without it the storm’s wind does not turn to the right (northern hemisphere) over an hour or two: on hourly scales a supercell is nearly the same, the difference shows in long lines and outflows')}"><input type="checkbox" data-process="coriolis" checked> ${L('Сила Кориолиса', 'Coriolis force')}${RESTART}</label><label class="check" title="${L('Без них земля не греет воздух и не испаряет влагу (трение остаётся): днём не растут термики пограничного слоя, конвекции нужен подъём извне — фронт, ложбина или стартовый термик', 'Without them the ground neither heats the air nor evaporates moisture (friction stays): no boundary-layer thermals by day, convection needs an outside lift — a front, a trough or the starting thermal')}"><input type="checkbox" data-process="surface" checked> ${L('Тепло и пар с поверхности', 'Heat and vapour from the ground')}${RESTART}</label>`, { count: 4, id: 'processes' })}
         ${group(L('Численная схема и расчёт', 'Numerics and computation'), `
           <div class="field" title="${L('Точный перенос (WENO 5-го порядка, по умолчанию) почти не размывает восходящие потоки и сам сохраняет массу воды. Быстрый (полулагранжев) примерно вдвое дешевле, но размывает потоки: в сильном сдвиге термик не стартует', 'Accurate transport (5th-order WENO, the default) hardly smears the updraughts and conserves the water mass by itself. Fast (semi-Lagrangian) costs about half as much but smears them: in strong shear the thermal does not start')}"><span class="field__label">${L('Перенос', 'Transport')}</span><span class="select"><select id="transport"><option value="weno">${L('Точный (WENO5)', 'Accurate (WENO5)')}</option><option value="semi-lagrangian">${L('Быстрый (полулагранжев)', 'Fast (semi-Lagrangian)')}</option></select></span></div>
-          <label class="check" title="${L('Область сдвигается вместе с грозой (правая ячейка по Банкерсу при сдвиге 0–6 км от 15 м/с, иначе средний ветер 0–6 км): гроза остаётся внутри и не въезжает с другой стороны в собственный холодный отток. Ветер, годограф и радар — относительно земли', 'The domain moves with the storm (the Bunkers right mover with 0–6 km shear from 15 m/s, else the 0–6 km mean wind): the storm stays inside and does not drive into its own cold outflow from the other side. The wind, the hodograph and the radar are ground-relative')}"><input type="checkbox" id="followStorm" checked> ${L('Область движется вместе с грозой', 'The domain moves with the storm')}${RESTART}</label>
+          <label class="field" title="${L('Авто: правая ячейка по Банкерсу при сдвиге 0–6 км от 15 м/с, иначе средний ветер 0–6 км. Ручной режим задаёт скорость области относительно земли.', 'Auto: the Bunkers right mover with 0–6 km shear of at least 15 m/s, otherwise the 0–6 km mean wind. Manual sets the domain velocity relative to the ground.')}">
+            <span class="field__label">${L('Движение области', 'Domain motion')}${RESTART}</span><span class="select"><select id="frameMode" aria-describedby="frameTerrain"><option value="auto">${L('Авто', 'Auto')}</option><option value="fixed">${L('Неподвижная', 'Fixed')}</option><option value="manual">${L('Вручную', 'Manual')}</option></select></span>
+          </label>
+          <p class="t-caption" id="frameTerrain" hidden>${L('При включённом рельефе область остаётся неподвижной.', 'The domain is fixed when terrain is enabled.')}</p>
+          <form id="frameManual" class="frame-manual" hidden>
+            <label class="field"><span class="field__label">${L('Запад–восток', 'West–east')}</span><input class="input" id="frameEast" type="number" min="-100" max="100" step="any" required aria-describedby="frameUnits"></label>
+            <label class="field"><span class="field__label">${L('Юг–север', 'South–north')}</span><input class="input" id="frameNorth" type="number" min="-100" max="100" step="any" required aria-describedby="frameUnits"></label>
+            <p class="t-caption" id="frameUnits">${L('м/с. Плюс — на восток или север, минус — на запад или юг.', 'm/s. Positive is eastward or northward, negative is westward or southward.')}</p>
+            <button type="submit" class="btn">${L('Применить скорость', 'Apply motion')}${RESTART}</button>
+          </form>
           <label class="check" title="${L('Электризация облака и молнии: заряд на крупе, кристаллах и каплях, поле и разряды (IC и в землю). Выключение ускоряет расчёт примерно на четверть; погода от этого не меняется — заряд не влияет на движение воздуха', 'Cloud electrification and lightning: charge on graupel, crystals and drops, the field and the discharges (IC and to the ground). Turning it off speeds the run up by about a quarter; the weather stays the same — the charge does not move the air')}"><input type="checkbox" id="lightning" checked> ${L('Молнии', 'Lightning')}${RESTART}</label>
           <div class="field" title="${L('Большая область — 96 × 72 км с тем же шагом: ячейкам просторнее, но расчёт примерно в 4 раза медленнее. Мезомасштаб — до 288 × 216 км с шагом 2 км, для линий шквалов и МКС', 'Large domain — 96 × 72 km at the same spacing: more room for the cells, but the run is about 4 times slower. Mesoscale — up to 288 × 216 km at 2 km spacing, for squall lines and MCSs')}"><span class="field__label">${L('Размер области', 'Domain size')}${RESTART}</span><span class="select"><select id="domain"><option value="standard">${L('Стандарт — 48 × 36 км', 'Standard — 48 × 36 km')}</option><option value="large">${L('Большая — 96 × 72 км (в ~4 раза медленнее)', 'Large — 96 × 72 km (~4 times slower)')}</option><option value="custom">${L('Своя…', 'Custom…')}</option><option value="meso">${L('Мезомасштаб — шаг 2 км, до 288 × 216 км', 'Mesoscale — 2 km spacing, up to 288 × 216 km')}</option></select></span></div>
           <div class="field" title="${L('Со льдом (по умолчанию): облачный лёд, снег и крупа (Lin et al. 1983) — наковальня из кристаллов, теплота замерзания, таяние крупы в дождь. Тёплый дождь (Кесслер) — только капли: дешевле, но без наковальни и теплоты замерзания', 'With ice (the default): cloud ice, snow and graupel (Lin et al. 1983) — an anvil of crystals, the latent heat of freezing, graupel melting into rain. Warm rain (Kessler) — drops only: cheaper, but no anvil and no heat of freezing')}"><span class="field__label">${L('Микрофизика', 'Microphysics')}${RESTART}</span><span class="select"><select id="microphysics"><option value="ice">${L('Со льдом — лёд, снег, крупа', 'With ice — ice, snow, graupel')}</option><option value="warm">${L('Тёплый дождь (Кесслер)', 'Warm rain (Kessler)')}</option></select></span></div>
@@ -626,8 +635,39 @@ transportSelect.addEventListener('change', () => { config.transport = transportS
   gpuSelect.value = gpuChoice()
   gpuSelect.addEventListener('change', () => sim.setGpu(gpuSelect.value === 'off' || gpuSelect.value === 'on' ? gpuSelect.value : 'auto'))
 }
-const followCheck = document.querySelector<HTMLInputElement>('#followStorm')!, domainSelect = document.querySelector<HTMLSelectElement>('#domain')!
-followCheck.addEventListener('change', () => { config.followStorm = followCheck.checked; recreate() })
+const frameMode = document.querySelector<HTMLSelectElement>('#frameMode')!, domainSelect = document.querySelector<HTMLSelectElement>('#domain')!
+const frameManual = document.querySelector<HTMLFormElement>('#frameManual')!, frameTerrain = document.querySelector<HTMLElement>('#frameTerrain')!
+const frameEast = document.querySelector<HTMLInputElement>('#frameEast')!, frameNorth = document.querySelector<HTMLInputElement>('#frameNorth')!
+
+function showFrameControls() {
+  frameTerrain.hidden = !config.terrain
+  frameMode.disabled = !!config.terrain
+  frameMode.value = config.terrain || config.followStorm === false ? 'fixed' : config.frameMotion ? 'manual' : 'auto'
+  frameManual.hidden = frameMode.value !== 'manual'
+  const [u, v] = config.frameMotion ?? [0, 0]
+  frameEast.value = String(u); frameNorth.value = String(v)
+}
+
+frameMode.addEventListener('change', () => {
+  if (config.terrain) return
+  config.followStorm = frameMode.value !== 'fixed'
+  if (frameMode.value === 'auto') config.frameMotion = null
+  if (frameMode.value === 'manual' && !config.frameMotion) {
+    const [u, v] = sim.model.frame
+    config.frameMotion = [Number(u.toFixed(1)), Number(v.toFixed(1))]
+  }
+  showFrameControls()
+  recreate()
+})
+
+frameManual.addEventListener('submit', event => {
+  event.preventDefault()
+  if (frameManual.hidden || config.terrain || !frameManual.reportValidity()) return
+  const pair = [frameEast.valueAsNumber, frameNorth.valueAsNumber] as const
+  if (config.frameMotion?.every((value, i) => value === pair[i])) return
+  config.frameMotion = pair
+  recreate()
+})
 // How the storm starts (roadmap E10): the nudging for any scenario, and the single-storm mode.
 const nudgeCheck = document.querySelector<HTMLInputElement>('#startNudge')!, singleCheck = document.querySelector<HTMLInputElement>('#singleStorm')!
 // In the mesoscale mode the nudging is the default (startOf): unticked there means the thermals, said out loud.
@@ -790,7 +830,7 @@ function syncControls() {
   transportSelect.value = config.transport ?? 'weno'
   microSelect.value = config.microphysics ?? 'ice'; momentsSelect.value = config.moments === 2 ? '2' : '1'
   nudgeCheck.checked = startOf(config) === 'nudge'; nudgeCheck.disabled = config.start === 'ellipsoid' || config.start === 'line' || config.start === 'line-thermal' || config.start === 'cold-pool'; singleCheck.checked = !!config.single; shadeCheck.checked = config.shade !== false; for (const b of processChecks) b.checked = processOn(config, b.dataset.process as Process)
-  followCheck.checked = config.followStorm !== false; lightningCheck.checked = config.lightning !== false; domainSelect.value = config.domain ?? 'standard'; showDomainControls()
+  showFrameControls(); lightningCheck.checked = config.lightning !== false; domainSelect.value = config.domain ?? 'standard'; showDomainControls()
   advection.show(config); markProfileGroups(); markModified(); showSimple()
 }
 // «Основные параметры» (2.9): a few knobs, each a change of the whole profile (src/settings/simple.ts).
@@ -987,6 +1027,7 @@ rewindSelect.addEventListener('change', () => {
 })
 /** The settings of a saved run or of a precise run's frames: everything else back to the defaults, the left column shown. */
 function takeSettings(saved: unknown) {
+  config.followStorm = defaults.followStorm
   Object.assign(config, defaults, { wind05: undefined, wind1: undefined, windDir05: undefined, windDir1: undefined, profile: undefined, weismanKlemp: undefined, sounding: undefined, bubbleRadius: undefined, front: undefined, edges: undefined, start: undefined, nudge: undefined, single: undefined, shade: undefined, off: undefined, rainN0: undefined, frameMotion: undefined, top: undefined, spacing: undefined, nightInversion: undefined, zones: undefined, frontLine: undefined, largeScale: undefined }, cleanSettings(saved))
   fillLowWind(config); baseScenario = null; built = null; soundingBase = config.sounding ? { sounding: config.sounding, start: config.start } : null; syncControls(); markPreset(null); showScenario()
 }
@@ -1339,6 +1380,7 @@ function showDomain() {
   const { nx, ny, nz, width, depth, height } = sim.model.grid, [fu, fv] = sim.model.frame, speed = Math.hypot(fu, fv)
   text('domainSize', `${width / 1000} × ${depth / 1000} × ${Math.round(height / 1000)}${KM}`); text('gridSize', `${nx} × ${ny} × ${nz}`); const km = (m: number) => decimal(m / 1000, 2).replace(/[.,]?0+$/, ''); text('gridSpacing', `${km(width / nx)} / ${km(depth / ny)}${KM}`)
   text('frameMotion', speed < .1 ? L('неподвижна', 'fixed') : L(`движется на ${heading(fu, fv)}, ${speed.toFixed(1)} м/с`, `moving ${heading(fu, fv)}, ${speed.toFixed(1)} m/s`))
+  document.querySelector<HTMLElement>('#frameMotion')!.title = `u = ${decimal(fu, 2)}, v = ${decimal(fv, 2)}${MS}`
 }
 // A thermal where the surface is double-clicked, or double-tapped on a touch screen: the taps are matched here, since
 // mobile browsers (iOS above all) do not reliably send dblclick; the dblclick that may still follow a double tap is

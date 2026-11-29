@@ -61,6 +61,8 @@
 
 /* Shown in one layout only (hud.ts switches the class on <html>). */
 html:not(.layout-phone) .m-only { display: none !important; }
+.frame-manual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; }
+.frame-manual > .t-caption, .frame-manual > .btn { grid-column: 1 / -1; }
 .layout-phone .d-only { display: none !important; }
 
 /* ---- Instrument screens (instrument.ts): the design's .instrument shell, always dark, over the simulator. ---- */

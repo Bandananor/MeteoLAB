@@ -64,8 +64,9 @@ export interface SimConfig {
   /**
    * The domain's velocity over the ground (u, v, m/s) when it follows the storm, instead of domainMotion(env) (the Bunkers
    * right mover or the mean wind): for a squall line, whose gust front runs well ahead of any single-cell motion.
+   * Null explicitly selects automatic motion, overriding a scenario's prescribed vector.
    */
-  frameMotion?: readonly [number, number]
+  frameMotion?: readonly [number, number] | null
   /**
    * Domain size (absent = 'standard'): 48 x 36 km, or 96 x 72 km at the same resolution (about 4x slower), the user's own
    * size ('custom'), or the mesoscale mode ('meso': up to 288 x 216 km at 2 km spacing, see mesoGrid).
