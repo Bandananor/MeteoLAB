@@ -1,9 +1,10 @@
 import { L } from '../i18n'
-import { type AtmosphereModel, columnLevels, type Environment, type ParcelIndices, dryAdiabat, environmentLevels, mixingRatioTemperature, moistAdiabat, type ParcelKind, type ParcelPath, parcelIndices, parcelPath, type SkewIndices, skewIndices, type SkewLevel, stormIndices } from '../core'
-import { help, instrumentPalette, instrumentScreen, numbers, press, readings, section } from '../instrument'
+import { type AtmosphereModel, columnLevels, type Environment, type ParcelIndices, dryAdiabat, environmentLevels, mixingRatioTemperature, moistAdiabat, type ParcelKind, type ParcelPath, parcelIndices, parcelPath, type SkewIndices, skewIndices, type SkewLevel, type StormIndices, stormIndices } from '../core'
+import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
 import { MONO } from '../theme'
 import type { SimConfig, SoundingLevel } from '../core'
 import { editTemperature, prepareEditedSounding, sampleInitialSounding, temperatureHandles } from './editor'
+import { paintHodograph, soundingWind } from './hodograph'
 
 /** Pressure range of the diagram, hPa, and the temperature range along its bottom edge, °C. */
 const P_BOTTOM = 1050, P_TOP = 100, T_LEFT = -40, T_RIGHT = 50
@@ -14,6 +15,7 @@ const PARCELS: Record<ParcelKind, { label: string; hint: string }> = {
   ml: { label: L('ML — перемешанный слой', 'ML — mixed layer'), hint: L('Средние θ и влажность нижних 100 гПа: устойчивее к дневным колебаниям у самой земли, обычный выбор синоптика.', 'The mean θ and humidity of the lowest 100 hPa: steadier against the daytime swings right at the ground, the forecaster’s usual choice.') },
   mu: { label: L('MU — наиболее неустойчивая', 'MU — most unstable'), hint: L('Частица с наибольшей θe в нижних 300 гПа; над холодным куполом или инверсией может стартовать выше земли.', 'The parcel with the highest θe in the lowest 300 hPa; over a cold pool or an inversion it may start above the ground.') },
 }
+const KINDS = Object.keys(PARCELS) as ParcelKind[]
 type Probe = 'none' | 'core' | 'inflow'
 /** Distance of the inflow probe from the cell centre, m. */
 const INFLOW_DISTANCE = 8000
@@ -46,8 +48,12 @@ interface TemperatureDraft {
  */
 export class SkewTPanel {
   private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
+  private readonly hodograph: HTMLCanvasElement
   private model: AtmosphereModel | null = null
-  private env: SkewLevel[] = []; private start: SkewLevel[] = []; private live: LiveInfo = { time: 0, quiet: 1, all: false }; private parcels: Partial<Record<ParcelKind, ParcelPath>> = {}; private summary: SkewIndices | null = null; private dcape = 0; private ship = 0; private ecape = 0
+  private env: SkewLevel[] = []; private start: SkewLevel[] = []; private live: LiveInfo = { time: 0, quiet: 1, all: false }; private parcels: Partial<Record<ParcelKind, ParcelPath>> = {}; private summary: SkewIndices | null = null; private dcape = 0
+  private storm: StormIndices | null = null
+  private wind: ReturnType<typeof soundingWind> = []
+  private drawnWind: ReturnType<typeof soundingWind> | null = null
   private kind: ParcelKind = 'ml'; private probe: Probe = 'inflow'; private cell: ProbeCell | null = null
   private column: SkewLevel[] = []
   /** The live sounding now and the kept ones; the moment shown (-1: now); whether earlier profiles are drawn; their levels by time. */
@@ -83,8 +89,14 @@ export class SkewTPanel {
           <button class="btn btn--primary" id="skewApply">${L('Запустить с этим профилем', 'Run with this profile')}</button>
           <button class="btn btn--quiet" id="skewExit">${L('Выйти из редактора', 'Exit editor')}</button>
         </div>`)
-      + section(L('Частица', 'Parcel'), `<div class="seg seg--block seg--instrument">${(Object.keys(PARCELS) as ParcelKind[]).map(k => `<button data-kind="${k}" title="${PARCELS[k].hint}">${k.toUpperCase()}</button>`).join('')}</div><p class="psec__hint" id="skewKindHint"></p>`)
-      + section(L('Индексы частицы', 'Parcel indices'), '<div id="skewParcel"></div>')
+      + section(L('Годограф среды', 'Environment hodograph'), `
+        <canvas class="skew-hodograph" id="skewHodograph" data-instrument-companion role="img" aria-label="${L('Ветер на высотах 0–12 км и расчётное движение правой и левой ячеек по Бункерсу', 'Wind at 0–12 km and Bunkers right and left storm motion')}"></canvas>
+        <dl class="kv" id="skewKinematics"></dl>`)
+      + section(L('Частицы', 'Parcels'), `
+        <table class="skew-parcels" id="skewParcels" aria-label="${L('Сравнение частиц', 'Parcel comparison')}">
+          <thead><tr><th scope="col">${L('Тип', 'Type')}</th><th scope="col">CAPE<small>${L('Дж/кг', 'J/kg')}</small></th><th scope="col">CIN<small>${L('Дж/кг', 'J/kg')}</small></th>${['LCL', 'LFC', 'EL'].map(label => `<th scope="col">${label}<small>${L('км', 'km')}</small></th>`).join('')}</tr></thead>
+          <tbody>${KINDS.map(k => `<tr data-parcel-values="${k}"><th scope="row"><button class="btn skew-parcels__kind" data-kind="${k}" title="${PARCELS[k].hint}">${k.toUpperCase()}</button></th>${'<td>—</td>'.repeat(5)}</tr>`).join('')}</tbody>
+        </table><p class="psec__hint" id="skewKindHint"></p><div id="skewParcel"></div>`)
       + section(L('Среда', 'Environment'), '<div id="skewEnv"></div>')
       + section(L('Зонд в модели', 'Probe in the model'), `<div class="seg seg--block seg--text seg--instrument">
           <button data-probe="inflow" title="${L(`Колонка модели в ${INFLOW_DISTANCE / 1000} км от ядра против ветра 0–1 км относительно ячейки: воздух, который ячейка сейчас вдыхает`, `A model column ${INFLOW_DISTANCE / 1000} km from the core, upwind in the cell-relative 0–1 km wind: the air the cell is breathing in now`)}">${L('в притоке', 'inflow')}</button>
@@ -97,6 +109,7 @@ export class SkewTPanel {
       + section(L('Курсор', 'Cursor'), '<dl class="kv" id="skewCursor"></dl>', 'skewCursorSection')
       + help(L('Изотермы наклонены на 45°, давление — в логарифмическом масштабе. Сплошные коричневые — сухие адиабаты, пунктирные зелёные — влажные, точечные — отношение смеси насыщения (г/кг). Красное — CAPE, синее — CIN; они закрашены между виртуальными температурами частицы и среды (тонкие точечные линии рядом с кривыми): влага делает воздух легче, и CAPE считается по ним. Ветер — флажки в м/с: полное перо 5, половина 2,5, флаг 25. Среда — живое зондирование: профиль модели сейчас, средний по столбцам без облаков, осадков и холодного купола (раз в модельную минуту); бледный пунктир — исходная среда. Зонд в модели (оранжевое и голубое) показывает, как гроза изменила воздух. История среды: раз в 10 модельных минут живое зондирование сохраняется — бледные линии показывают три прошлых профиля, ползунок «Момент» возвращает диаграмму и индексы к выбранному времени, график — ML CAPE (красное) и ML CIN (синее) за прогон.', 'The isotherms are skewed by 45°, the pressure is on a logarithmic scale. Solid brown — dry adiabats, dashed green — moist ones, dotted — saturation mixing ratio (g/kg). Red — CAPE, blue — CIN; they are shaded between the virtual temperatures of the parcel and the environment (the thin dotted lines beside the curves): moisture makes the air lighter, and CAPE is counted by them. The wind as barbs in m/s: a full barb 5, a half 2.5, a pennant 25. The environment is the live sounding: the model’s profile now, the mean over columns without cloud, precipitation and cold pool (once a model minute); the pale dashes — the initial environment. The probe in the model (orange and light blue) shows how the storm has changed the air. Environment history: the live sounding is kept every 10 model minutes — the faint lines show three earlier profiles, the «Moment» slider takes the diagram and indices back to the time chosen, the chart — ML CAPE (red) and ML CIN (blue) over the run.')))
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
+    this.hodograph = this.root.querySelector('#skewHodograph')!
     this.root.querySelector('.ibar__close')!.addEventListener('click', () => this.toggle(false))
     this.root.querySelectorAll<HTMLButtonElement>('[data-kind]').forEach(b => b.addEventListener('click', () => { this.kind = b.dataset.kind as ParcelKind; this.mark(); this.draw() }))
     this.root.querySelectorAll<HTMLButtonElement>('[data-probe]').forEach(b => b.addEventListener('click', () => { this.probe = b.dataset.probe as Probe; this.mark(); this.refresh(this.cell, true) }))
@@ -162,8 +175,22 @@ export class SkewTPanel {
     this.env = environmentLevels(env, height)
     this.parcels = { sb: parcelPath(env, height, 'sb'), ml: parcelPath(env, height, 'ml'), mu: parcelPath(env, height, 'mu') }
     this.summary = skewIndices(env, height)
-    const indices = parcelIndices(env, height), storm = stormIndices(env, indices)
-    this.dcape = indices.dcape; this.ship = storm.ship; this.ecape = storm.ecape.ecape
+    const indices = parcelIndices(env, height)
+    this.dcape = indices.dcape
+    this.storm = stormIndices(env, indices)
+    this.wind = soundingWind(env, height)
+    for (const kind of KINDS) {
+      const parcel = this.parcels[kind]!
+      const cells = this.root.querySelectorAll<HTMLTableCellElement>(`[data-parcel-values="${kind}"] td`)
+      const values = [parcel.cape.toFixed(0), parcel.cin.toFixed(0), ...[parcel.lcl, parcel.lfc, parcel.el].map(z => z?.toFixed(1) ?? '—')]
+      cells.forEach((cell, i) => { cell.textContent = values[i] })
+    }
+    const helicity = (srh: number) => `${srh.toFixed(0)} ${L('м²/с²', 'm²/s²')}`
+    this.root.querySelector('#skewKinematics')!.innerHTML = readings([
+      [L('SRH (RM) 0–1 км', 'SRH (RM) 0–1 km'), helicity(this.storm.srh01)],
+      [L('SRH (RM) 0–3 км', 'SRH (RM) 0–3 km'), helicity(this.storm.srh03)],
+      [L('Сдвиг 0–6 км', 'Shear 0–6 km'), `${this.storm.shear06.toFixed(0)} ${L('м/с', 'm/s')}`],
+    ])
   }
 
   toggle(open = !this.open) {
@@ -446,7 +473,20 @@ export class SkewTPanel {
     if (probe) this.barbs(this.column.filter((_, k) => k % 3 === 1), right + (narrow ? 58 : 84), '#ffa040')
     ctx.fillStyle = pal.label; ctx.fillText(L('среда', 'env.'), right + (narrow ? 8 : 22), top - 4); if (!this.draft && this.live.time > 0) { ctx.fillStyle = '#b04a3f'; ctx.fillText(L('- - исходная', '- - initial'), left + 6, top + 12) } if (probe) { ctx.fillStyle = '#ffa040'; ctx.fillText(L('зонд', 'probe'), right + (narrow ? 48 : 72), top - 4) }
     this.side()
+    this.drawHodograph()
     if (!this.draft) { this.cursor(); this.chart() }
+  }
+
+  private drawHodograph() {
+    const canvas = this.hodograph, { clientWidth: width, clientHeight: height } = canvas
+    if (!this.storm || Math.min(width, height) < 80) return
+    const ratio = Math.min(devicePixelRatio, 2), pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio)
+    if (this.drawnWind === this.wind && canvas.width === pixelsWide && canvas.height === pixelsHigh) return
+    const ctx = canvas.getContext('2d')!
+    canvas.width = pixelsWide; canvas.height = pixelsHigh
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    paintHodograph(ctx, width, height, this.wind, this.storm, instrumentPalette(this.root))
+    this.drawnWind = this.wind
   }
 
   /** ML CAPE and CIN of the kept soundings and now, against model time; the moment shown marked. */
@@ -522,11 +562,10 @@ export class SkewTPanel {
   private side() {
     const p = this.parcels[this.kind], s = this.summary
     const km = (z: number | null, pr: number | null) => z === null ? '—' : `${z.toFixed(1)} ${L('км', 'km')} · ${pr!.toFixed(0)} ${L('гПа', 'hPa')}`
-    if (p) (this.root.querySelector('#skewParcel') as HTMLElement).innerHTML = numbers([['CAPE', p.cape.toFixed(0), L('Дж/кг', 'J/kg')], ['CIN', p.cin.toFixed(0), L('Дж/кг', 'J/kg')]])
-      + `<dl class="kv">${readings([['LI', p.li === null ? '—' : `${p.li.toFixed(1)} K`], ...(p.start > 0 ? [[L('старт', 'start'), `${p.start.toFixed(1)} ${L('км', 'km')}`] as [string, string]] : []), ['LCL', km(p.lcl, p.pLcl)], ['LFC', km(p.lfc, p.pLfc)], ['EL', km(p.el, p.pEl)]])}</dl>`
+    if (p) (this.root.querySelector('#skewParcel') as HTMLElement).innerHTML = `<dl class="kv">${readings([['LI', p.li === null ? '—' : `${p.li.toFixed(1)} K`], ...(p.start > 0 ? [[L('старт', 'start'), `${p.start.toFixed(1)} ${L('км', 'km')}`] as [string, string]] : []), ['LCL', km(p.lcl, p.pLcl)], ['LFC', km(p.lfc, p.pLfc)], ['EL', km(p.el, p.pEl)]])}</dl>`
     const shownLive = this.shown, live = shownLive.time <= 0 ? L('исходная (расчёт ещё не шёл)', 'initial (the run has not started)') : shownLive.all ? L('вся область: столбцов без облаков и оттока меньше 5 %', 'the whole domain: fewer than 5 % of the columns are free of cloud and outflow') : L(`модель ${shownLive === this.live ? 'сейчас' : 'в выбранный момент'}, ${Math.round(shownLive.quiet * 100)} % области без облаков и оттока`, `the model ${shownLive === this.live ? 'now' : 'at the moment chosen'}, ${Math.round(shownLive.quiet * 100)} % of the domain free of cloud and outflow`)
-    if (s) (this.root.querySelector('#skewEnv') as HTMLElement).innerHTML = `<span class="t-caption">${this.draft ? L('предпросмотр начальной среды', 'initial environment preview') : live}</span><dl class="kv">${readings([
+    if (s && this.storm) (this.root.querySelector('#skewEnv') as HTMLElement).innerHTML = `<span class="t-caption">${this.draft ? L('предпросмотр начальной среды', 'initial environment preview') : live}</span><dl class="kv">${readings([
       [L('влагосодержание', 'precipitable water'), `${s.pw.toFixed(0)} ${L('мм', 'mm')}`], [L('γ 0–3 км', 'γ 0–3 km'), `${s.lapse03.toFixed(1)} ${L('K/км', 'K/km')}`], [L('γ 700–500 гПа', 'γ 700–500 hPa'), `${s.lapse75.toFixed(1)} ${L('K/км', 'K/km')}`],
-      ['0 °C', s.freezing === null ? '—' : `${s.freezing.toFixed(1)} ${L('км', 'km')}`], ['DCAPE', `${this.dcape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['ECAPE (MU)', `${this.ecape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], [L('сдвиг 0–6 км', 'shear 0–6 km'), `${s.shear06.toFixed(0)} ${L('м/с', 'm/s')}`], ['SHIP', this.ship.toFixed(1)]])}</dl>`
+      ['0 °C', s.freezing === null ? '—' : `${s.freezing.toFixed(1)} ${L('км', 'km')}`], ['DCAPE', `${this.dcape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['ECAPE (MU)', `${this.storm.ecape.ecape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['SHIP', this.storm.ship.toFixed(1)]])}</dl>`
   }
 }

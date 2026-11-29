@@ -76,6 +76,15 @@ html:not(.layout-phone) .m-only { display: none !important; }
 .instrument .metric__num { font-size: 22px; }
 .instrument .psec__hint, .instrument .help { margin: 0; }
 .instrument .psec__hint b { font-weight: var(--fw-medium); color: var(--text); }
+.skew-hodograph { display: block; width: 100%; height: 214px; border-radius: var(--r-2); box-shadow: inset 0 0 0 1px var(--line); background: var(--instrument-bg); }
+.skew-parcels { width: 100%; border-collapse: collapse; font: var(--fs-label)/1.2 var(--font-mono); }
+.skew-parcels :is(th, td) { padding: 5px 3px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.skew-parcels th:first-child { text-align: left; }
+.skew-parcels thead th { color: var(--text-2); font-weight: var(--fw-medium); }
+.skew-parcels th small { display: block; font: inherit; color: var(--instrument-label); }
+.skew-parcels tr:has([aria-pressed="true"]) td { color: var(--accent); }
+.skew-parcels .skew-parcels__kind { min-height: 32px; height: auto; padding: 5px 9px; font: inherit; }
+@media (pointer: coarse) { .skew-parcels .skew-parcels__kind { min-height: var(--h-touch); } }
 .mda-list { display: flex; flex-direction: column; gap: 8px; }
 .mda--moderate { --c: var(--meso-moderate); --cs: var(--meso-moderate-soft); } /* the design sets it only as .mda's default */
 /* Radar: products in rows of four, small button rows, colour-bar ticks placed by value (the bar is drawn from the

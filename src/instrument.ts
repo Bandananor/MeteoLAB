@@ -18,14 +18,17 @@ export function instrumentScreen(host: HTMLElement, kind: string, name: string, 
   return root
 }
 
-/** Capture the canvas with its screen background, including any transparent pixels. */
+/** Capture the canvas and its optional companion chart on the instrument background. */
 function instrumentImage(root: HTMLElement) {
   const canvas = root.querySelector<HTMLCanvasElement>('.instrument__screen > canvas')!, out = document.createElement('canvas')
   if (!canvas.width || !canvas.height) return null
-  out.width = canvas.width; out.height = canvas.height
+  const companion = root.querySelector<HTMLCanvasElement>('canvas[data-instrument-companion]')
+  out.width = canvas.width + (companion?.width ?? 0)
+  out.height = Math.max(canvas.height, companion?.height ?? 0)
   const ctx = out.getContext('2d')
   if (!ctx) return null
   ctx.fillStyle = instrumentPalette(root).bg; ctx.fillRect(0, 0, out.width, out.height); ctx.drawImage(canvas, 0, 0)
+  if (companion) ctx.drawImage(companion, canvas.width, 0)
   return out
 }
 
