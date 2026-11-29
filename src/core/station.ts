@@ -11,6 +11,7 @@ import { dewpointAt } from './skewt'
 /** What the station reads from a model (the running one or the UI's mirror of it). */
 export interface StationSource {
   grid: Grid; env: Environment; frame: readonly [number, number]; time: number
+  frameOffset?(time?: number): readonly [number, number]
   /** The side boundaries (AtmosphereModel.edges; absent = periodic): the ground repeats only across periodic ones. */
   edges?(): 'periodic' | 'relaxed' | 'relaxed-x'
   theta: ArrayLike<number>; q: ArrayLike<number>; u: ArrayLike<number>; v: ArrayLike<number>
@@ -21,7 +22,7 @@ export interface StationSource {
   pressure?: ArrayLike<number>
 }
 
-type Placed = Pick<StationSource, 'grid' | 'frame' | 'time' | 'edges'>
+type Placed = Pick<StationSource, 'grid' | 'frame' | 'frameOffset' | 'time' | 'edges'>
 /**
  * Whether the ground repeats across the domain's x and y edges. Across periodic edges the domain moving with the storm
  * comes back over the same ground; across relaxed ones (a moving front) it does not: a station or a city the domain
@@ -30,11 +31,11 @@ type Placed = Pick<StationSource, 'grid' | 'frame' | 'time' | 'edges'>
 export function groundRepeats(m: Pick<StationSource, 'edges'>) { const e = m.edges?.() ?? 'periodic'; return [e === 'periodic', e !== 'relaxed'] as const }
 /** A ground point (m from the ground origin) to the domain point (m from the domain corner) over it now, and back. */
 export function domainPoint(m: Placed, gx: number, gy: number) {
-  const { width, depth } = m.grid, [rx, ry] = groundRepeats(m), x = gx - m.frame[0] * m.time, y = gy - m.frame[1] * m.time
+  const { width, depth } = m.grid, [rx, ry] = groundRepeats(m), [ox, oy] = m.frameOffset?.() ?? [m.frame[0] * m.time, m.frame[1] * m.time], x = gx - ox, y = gy - oy
   return { x: rx ? mod(x, width) : x, y: ry ? mod(y, depth) : y }
 }
 export function groundPoint(m: Placed, x: number, y: number) {
-  const { width, depth } = m.grid, [rx, ry] = groundRepeats(m), gx = x + m.frame[0] * m.time, gy = y + m.frame[1] * m.time
+  const { width, depth } = m.grid, [rx, ry] = groundRepeats(m), [ox, oy] = m.frameOffset?.() ?? [m.frame[0] * m.time, m.frame[1] * m.time], gx = x + ox, gy = y + oy
   return { x: rx ? mod(gx, width) : gx, y: ry ? mod(gy, depth) : gy }
 }
 /** Whether a domain point (domainPoint) lies in the domain now. */

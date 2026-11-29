@@ -9,6 +9,7 @@
 import type { Grid } from '../core/grid'
 import { G } from '../core/constants'
 import { NUDGE } from '../core/model'
+import { adapterDetails, requestPerformanceAdapter } from './adapter'
 import { GpuElliptic } from './elliptic'
 import { GpuTransport, type Slot } from './transport'
 
@@ -270,11 +271,15 @@ export class GpuDynamics {
   private readonly mixParams: GPUBuffer[] = []; private readonly mixBases: GPUBuffer[] = []
   private slots: Slot[] = []; private thetaIndex = -1
 
-  static async create(grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, options: GPURequestAdapterOptions = { powerPreference: 'high-performance' }) {
-    const adapter = await navigator.gpu?.requestAdapter(options)
+  static async create(grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, options?: GPURequestAdapterOptions) {
+    const adapter = await (options ? navigator.gpu?.requestAdapter(options) : requestPerformanceAdapter())
     if (!adapter) throw new Error('no WebGPU adapter')
+    return GpuDynamics.fromAdapter(grid, env, adapter)
+  }
+
+  static async fromAdapter(grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, adapter: GPUAdapter) {
     const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize } })
-    return new GpuDynamics(device, grid, env, `${adapter.info?.vendor ?? ''} ${adapter.info?.architecture ?? ''}`.trim())
+    return new GpuDynamics(device, grid, env, adapterDetails(adapter).name)
   }
 
   private constructor(device: GPUDevice, grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, adapter: string) {

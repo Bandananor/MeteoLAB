@@ -65,13 +65,14 @@ export function perturbConfig(config: SimConfig): SimConfig {
 }
 
 /** What the swaths need of a model. */
-type Swathed = Pick<AtmosphereModel, 'grid' | 'frame' | 'time' | 'u' | 'v' | 'uhColumn' | 'edges'>
+type Swathed = Pick<AtmosphereModel, 'grid' | 'frame' | 'time' | 'u' | 'v' | 'uhColumn' | 'edges'> & Partial<Pick<AtmosphereModel, 'frameOffset'>>
 
 /** Folds the surface wind and the UH of every domain column now into the per-ground-column maxima. */
 export function addSwaths(m: Swathed, gustMax: Float32Array, uhMax: Float32Array) {
   const { nx, ny, dx, dy } = m.grid, [fu, fv] = m.frame, [rx, ry] = groundRepeats(m)
   // The ground under the domain is the domain shifted by its motion so far (whole columns: the nearest one).
-  const sx = Math.round(fu * m.time / dx), sy = Math.round(fv * m.time / dy)
+  const [ox, oy] = m.frameOffset?.() ?? [fu * m.time, fv * m.time]
+  const sx = Math.round(ox / dx), sy = Math.round(oy / dy)
   for (let y = 0; y < ny; y++) {
     let gy = y + sy
     if (ry) gy = mod(gy, ny); else if (gy < 0 || gy >= ny) continue

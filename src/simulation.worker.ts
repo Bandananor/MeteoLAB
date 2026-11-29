@@ -1,10 +1,11 @@
 // Runs the physics off the main thread. The main thread sends real elapsed time, config changes and thermals; the worker
 // answers each batch of steps with a snapshot of the fields the view draws (see Atmosphere), in recycled buffers.
 // With cross-origin isolation the steps are shared with helper threads (step.worker.ts, src/core/threads.ts).
-import { AtmosphereModel, controlBuffer, createGrid, domainGrid, DT, type SimConfig, SharedMemory, ThreadRunner, TRANSPORT_SLABS, applyState, readState, intervene, saveState } from './core'
+import { AtmosphereModel, controlBuffer, createGrid, domainGrid, DT, type SavedState, type SimConfig, SharedMemory, ThreadRunner, TRANSPORT_SLABS, applyState, readState, intervene, saveState } from './core'
 import type { GpuDynamics } from './gpu/dynamics'
+import { adapterDetails, requestPerformanceAdapter } from './gpu/adapter'
 import { gpuStep } from './gpu/step'
-import { BATCH_BUDGET_MS, GPU_BETTER, type GpuMode, type GpuTuned, MAX_STEPS_PER_BATCH, maxThreads, SNAPSHOT_COLUMNS, SNAPSHOT_FIELDS, type Snapshot, type Tuned, TUNE_STEPS, TUNE_WARM, TUNE_WORSE, type WorkerRequest } from './simulation'
+import { BATCH_BUDGET_MS, type FrameRejected, GPU_BETTER, type GpuCached, type GpuMode, type GpuStatus, type GpuTuned, MAX_STEPS_PER_BATCH, maxThreads, SNAPSHOT_COLUMNS, SNAPSHOT_FIELDS, type Snapshot, type Tuned, TUNE_STEPS, TUNE_WARM, TUNE_WORSE, type WorkerRequest } from './simulation'
 import type { HelperStart } from './step.worker'
 import { setLang } from './i18n'
 
@@ -18,6 +19,8 @@ let sentFlashes = 0
 const flashTotal = (m: AtmosphereModel) => m.flashCount.ic + m.flashCount.cg
 /** A state was just loaded: the next snapshot says so (Snapshot.loaded). */
 let loaded = false
+let pendingFrameSnapshot = false
+let pendingAdvanceSnapshot = false
 // Snapshot buffers come back from the main thread after it has copied them; at most two exist (one drawn, one in flight).
 const free: ArrayBuffer[] = []
 let buffers = 0
@@ -33,6 +36,7 @@ let current = 1, ceiling = 1
  * trial decided (gpuChoice, GpuTuned in simulation.ts); 'off', no WebGPU or an error: the CPU as before.
  */
 let gpuMode: GpuMode = 'auto', gpu: GpuDynamics | null = null, gpuState = 'off'
+let gpuRequest = 0, gpuName = '', gpuAdapterKey = '', cachedGpu: GpuCached | undefined
 /** What the GPU trial chose for this grid ('auto'), null until it has. */
 let gpuChoice: 'gpu' | 'cpu' | null = null
 /** The GPU trial running: the half it is in, its steps and their time, the GPU half's mean step. */
@@ -51,19 +55,40 @@ function wantGpu() {
 function startGpu() {
   const m = model
   if (!m) return
+  const id = ++gpuRequest
   const wanted = gpuMode !== 'off' && !(gpuMode === 'auto' && !gpuTrial && gpuChoice === 'cpu')
   if (gpu && (!wanted || !gpu.matches(m.grid, m.env))) { gpu.destroy(); gpu = null }
-  if (!wanted) { gpuState = gpuMode === 'off' ? 'off' : 'cpu-faster'; return }
+  if (!wanted) { reportGpu(gpuMode === 'off' ? 'off' : 'cpu-faster', gpuMode === 'off' ? '' : gpuName); return }
   if (gpu) return
-  if (!m.gpuDynamics()) { gpuState = 'cpu-transport'; endGpuTrial(); return }
-  const nav = navigator as Navigator & { gpu?: GPU }
-  if (!nav.gpu) { gpuState = 'unavailable'; endGpuTrial(); return }
-  const id = generation
-  gpuState = 'starting'
-  void import('./gpu/dynamics').then(({ GpuDynamics }) => GpuDynamics.create(m.grid, m.env)).then(g => {
-    if (id !== generation || model !== m || gpuMode === 'off') { g.destroy(); return }
-    gpu = g; gpuState = g.adapter || 'WebGPU'
-  }, e => { gpuState = `error: ${String((e as Error)?.message ?? e)}`; endGpuTrial() })
+  if (!m.gpuDynamics()) { reportGpu('cpu-transport', ''); endGpuTrial(); return }
+  if (!navigator.gpu) { reportGpu('unavailable', ''); endGpuTrial(); return }
+  reportGpu('starting', '')
+  const open = async () => {
+    const adapter = await requestPerformanceAdapter()
+    if (id !== gpuRequest) return
+    if (!adapter || adapter.info?.isFallbackAdapter) { reportGpu(adapter ? 'cpu-fallback' : 'unavailable'); endGpuTrial(); return }
+    const { key, name } = adapterDetails(adapter)
+    gpuAdapterKey = key
+    const cached = cachedGpu
+    cachedGpu = undefined
+    if (gpuMode === 'auto' && key && cached?.adapter === key) {
+      gpuChoice = cached.choice
+      endGpuTrial()
+      if (gpuChoice === 'cpu') { reportGpu('cpu-faster', name); return }
+    }
+    reportGpu('starting', name)
+    const { GpuDynamics } = await import('./gpu/dynamics')
+    if (id !== gpuRequest) return
+    const next = await GpuDynamics.fromAdapter(m.grid, m.env, adapter)
+    if (id !== gpuRequest) { next.destroy(); return }
+    gpu = next; reportGpu(next.adapter)
+  }
+  void open().catch(e => { if (id === gpuRequest) { reportGpu(`error: ${String((e as Error)?.message ?? e)}`); endGpuTrial() } })
+}
+
+function reportGpu(state: string, name = gpuName) {
+  gpuState = state; gpuName = name
+  scope.postMessage({ type: 'gpuStatus', state, name } satisfies GpuStatus, [])
 }
 
 /** Stops the GPU trial without a choice (no GPU to try) and lets a waiting thread trial run. */
@@ -86,7 +111,7 @@ function gpuTrialStep(ms: number) {
   gpuChoice = t.gpuMs <= cpuMs * GPU_BETTER ? 'gpu' : 'cpu'
   gpuTrial = null
   startGpu()
-  scope.postMessage({ type: 'gpuTuned', choice: gpuChoice, gpuMs: t.gpuMs, cpuMs } satisfies GpuTuned, [])
+  scope.postMessage({ type: 'gpuTuned', choice: gpuChoice, adapter: gpuAdapterKey, gpuMs: t.gpuMs, cpuMs } satisfies GpuTuned, [])
   if (waitingTune) { tune = waitingTune; waitingTune = null }
 }
 
@@ -107,7 +132,7 @@ async function stepModel(m: AtmosphereModel) {
   const { waitMs, failed } = await gpuStep(m, g, DT)
   timing.gpu += waitMs
   // The GPU failed: the step was finished on the CPU, and the CPU goes on from now.
-  if (failed !== null) { gpuState = `error: ${failed}`; gpu = null; g.destroy(); endGpuTrial() }
+  if (failed !== null) { reportGpu(`error: ${failed}`); gpu = null; g.destroy(); endGpuTrial() }
   m.time += DT
 }
 
@@ -124,8 +149,7 @@ let tune: { left: number[]; done: { threads: number; ms: number }[]; current: nu
 function switchThreads(threads: number) {
   if (!model) return
   const config = model.config, buffer = saveState(model, config)
-  start(config, threads)
-  applyState(model!, readState(buffer)); sentFlashes = flashTotal(model!)
+  start(config, threads, readState(buffer))
 }
 
 /** One timed step of the trial; when a count is done, the next one or the end (the fastest kept, the page told). */
@@ -144,14 +168,21 @@ function tuneStep(ms: number) {
   scope.postMessage({ type: 'tuned', threads: best.threads, trial: t.done } satisfies Tuned, [])
 }
 
-function start(config: SimConfig, limit?: number) {
+function start(config: SimConfig, limit?: number, state?: SavedState) {
   pool?.stop(); pool = null
   const threads = threadCount(limit), id = ++generation
   current = threads
   sentFlashes = 0
-  if (threads === 1) { model = new AtmosphereModel(config); ready = true; startGpu(); send(); return }
+  if (threads === 1) {
+    model = new AtmosphereModel(config)
+    if (state) { applyState(model, state); sentFlashes = flashTotal(model) }
+    ready = true; startGpu(); send()
+    if (pendingFrameSnapshot) sendFrameChange()
+    return
+  }
   const memory = new SharedMemory(), grid = domainGrid(config.domain, config.top, config.domainSize, config.spacing), control = controlBuffer()
   model = new AtmosphereModel(config, createGrid(grid), undefined, { memory })
+  if (state) { applyState(model, state); sentFlashes = flashTotal(model) }
   const runner = new ThreadRunner(model, control, threads - 1), started: Promise<unknown>[] = []
   for (let k = 0; k < threads - 1; k++) {
     const helper = new Worker(new URL('./step.worker.ts', import.meta.url), { type: 'module' })
@@ -160,26 +191,33 @@ function start(config: SimConfig, limit?: number) {
   }
   model.runner = pool = runner; model.transportSlabs = TRANSPORT_SLABS; ready = false
   startGpu()
-  void Promise.all(started).then(() => { if (id === generation) { ready = true; send() } })
+  void Promise.all(started).then(() => {
+    if (id !== generation) return
+    ready = true; send()
+    if (pendingFrameSnapshot) sendFrameChange()
+  })
 }
 
-function send() {
-  if (!model || !ready) return
+function send(frameChanged = false) {
+  if (!model || !ready) return false
   const { n, layer } = model.grid, size = (SNAPSHOT_FIELDS.length * n + SNAPSHOT_COLUMNS.length * layer) * 4
   const buffer = free.pop() ?? (buffers < 2 ? (buffers++, new ArrayBuffer(size)) : null)
-  if (!buffer) return // the main thread still holds both; the steps go out with the next snapshot
+  if (!buffer) return false // the main thread still holds both; the steps go out with the next snapshot
   const data = new Float32Array(buffer)
   let offset = 0
   for (const key of SNAPSHOT_FIELDS) { data.set(model[key], offset); offset += n }
   for (const key of SNAPSHOT_COLUMNS) { data.set(model[key], offset); offset += layer }
   const total = flashTotal(model), flashes = model.flashes.slice(Math.max(0, model.flashes.length - (total - sentFlashes)))
   sentFlashes = total
-  const snapshot: Snapshot = { type: 'snapshot', buffer, steps: pendingSteps, flashes, flashCount: { ...model.flashCount }, chargeGround: model.chargeGround, added: { ...model.added }, water: { ...model.water }, charge: { ...model.charge }, time: model.time, rotation: { ...model.rotation }, diagnostics: model.diagnostics(), threads: pool ? pool.helpers + 1 : 1, gpu: gpuState, loaded,
+  const snapshot: Snapshot = { type: 'snapshot', buffer, steps: pendingSteps, flashes, flashCount: { ...model.flashCount }, chargeGround: model.chargeGround, added: { ...model.added }, water: { ...model.water }, charge: { ...model.charge }, time: model.time, frame: model.frameState, frameChanged, advanceComplete: pendingAdvanceSnapshot, rotation: { ...model.rotation }, diagnostics: model.diagnostics(), threads: pool ? pool.helpers + 1 : 1, gpu: gpuState, loaded,
     stepMs: timing.steps ? { step: timing.step / timing.steps, gpu: timing.gpu / timing.steps } : undefined }
   timing.step = timing.gpu = timing.steps = 0
-  pendingSteps = 0; loaded = false
+  pendingSteps = 0; loaded = pendingAdvanceSnapshot = false
   scope.postMessage(snapshot, [buffer])
+  return true
 }
+
+function sendFrameChange() { pendingFrameSnapshot = !send(true) }
 
 // Requests are handled one after another: a GPU step awaits the GPU, and nothing may change the model in between.
 let queue: Promise<void> = Promise.resolve()
@@ -189,17 +227,23 @@ async function handle(data: WorkerRequest) {
   switch (data.type) {
     case 'init': {
       accumulator = 0; if (data.lang) setLang(data.lang); if (data.gpu) gpuMode = data.gpu
-      gpuChoice = data.gpuTuned ?? null; gpuTrial = null; waitingTune = null
+      cachedGpu = data.gpuTuned; gpuChoice = null; gpuTrial = null; waitingTune = null
       ceiling = threadCount(data.threads)
       // A trial only without a remembered count and with threads to choose from: the most, then two thirds, a half, a third, one.
       const counts = [...new Set([ceiling, Math.round(ceiling * 2 / 3), Math.round(ceiling / 2), Math.round(ceiling / 3), 1])].filter(n => n >= 1 && n < ceiling)
       tune = !data.tuned && ceiling > 1 ? { left: counts, done: [], current: ceiling, steps: 0, ms: 0 } : null
       // The GPU trial first, at the most threads (setting 'auto', nothing remembered); the thread trial after it.
-      if (gpuMode === 'auto' && !gpuChoice) beginGpuTrial()
-      start(data.config, data.tuned && !gpuTrial ? Math.min(data.tuned, ceiling) : ceiling)
+      if (gpuMode === 'auto') beginGpuTrial()
+      start(data.config, data.tuned && (!gpuTrial || cachedGpu) ? Math.min(data.tuned, ceiling) : ceiling)
       break
     }
-    case 'config': if (model) Object.assign(model.config, data.config); break
+    case 'config':
+      if (model) Object.assign(model.config, data.config, { followStorm: model.frameState.followStorm, frameMotion: model.frameState.motion })
+      break
+    case 'frame':
+      if (model?.changeFrame(data.followStorm, data.motion)) sendFrameChange()
+      else scope.postMessage({ type: 'frameRejected' } satisfies FrameRejected, [])
+      break
     case 'threads': {
       if (!model) break
       ceiling = threadCount()
@@ -211,14 +255,19 @@ async function handle(data: WorkerRequest) {
       break
     }
     case 'gpu': {
+      cachedGpu = undefined
       gpuMode = data.mode
       if (gpuMode === 'auto') beginGpuTrial(); else endGpuTrial()
       startGpu(); send()
       break
     }
     case 'intervene': if (model) intervene(model, data.intervention); break
-    case 'release': free.push(data.buffer); break
-    case 'load': if (model) { applyState(model, readState(data.buffer)); sentFlashes = flashTotal(model); loaded = true; startGpu(); send() } break
+    case 'release':
+      free.push(data.buffer)
+      if (pendingFrameSnapshot) sendFrameChange()
+      else if (pendingAdvanceSnapshot || loaded) send()
+      break
+    case 'load': if (model) { pendingFrameSnapshot = false; applyState(model, readState(data.buffer)); sentFlashes = flashTotal(model); loaded = true; startGpu(); send() } break
     case 'advance': {
       if (!model || !ready) break
       accumulator = Math.min(accumulator + data.seconds * model.config.speed, MAX_STEPS_PER_BATCH * DT)
@@ -234,6 +283,7 @@ async function handle(data: WorkerRequest) {
       if (steps > 0 && accumulator >= DT) accumulator = 0
       pendingSteps += steps
       // Always answer: the main thread sends the next request only after this snapshot.
+      pendingAdvanceSnapshot = true
       send()
       break
     }
@@ -241,6 +291,7 @@ async function handle(data: WorkerRequest) {
       if (!model) break
       for (let k = 0; k < data.count; k++) await stepModel(model)
       pendingSteps += data.count; accumulator = 0
+      pendingAdvanceSnapshot = true
       send()
       break
     }

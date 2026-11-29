@@ -1,6 +1,6 @@
 import type { Lang } from './i18n'
 // Message protocol between the main thread (Atmosphere) and the physics worker (simulation.worker.ts).
-import type { AtmosphereModel, Flash, Intervention, ModelDiagnostics, RotationState, SimConfig } from './core'
+import type { AtmosphereModel, Flash, FrameState, Intervention, ModelDiagnostics, RotationState, SimConfig } from './core'
 
 /** Grid-sized fields copied into every snapshot, then the column fields; the order is the buffer layout. */
 export const SNAPSHOT_FIELDS = ['u', 'v', 'w', 'theta', 'q', 'cloud', 'rain', 'rainNumber', 'graupelNumber', 'graupelVolume', 'hailNumber', 'hailVolume', 'cold', 'fallSpeed', 'ice', 'iceNumber', 'snow', 'graupel', 'hail', 'chargeIce', 'chargeGraupel', 'chargeRain', 'chargeAir'] as const
@@ -23,13 +23,14 @@ export const maxThreads = () => Math.max(1, (globalThis.navigator?.hardwareConcu
  * threads; 'on' — the GPU wherever WebGPU exists; 'off' — never.
  */
 export type GpuMode = 'auto' | 'on' | 'off'
+export interface GpuCached { choice: 'gpu' | 'cpu'; adapter: string }
 
 export type WorkerRequest =
   /** lang: the page's language (src/i18n.ts), for any text the worker makes. */
   /** threads: an upper limit for the physics threads (the page's ?threads= parameter, to compare speeds). */
   /** tuned: the thread count this browser found fastest for this grid before (no trial then); see ThreadTuning. */
   /** gpu: the GPU setting; gpuTuned: what the GPU trial chose here before for this grid (no trial then). */
-  | { type: 'init'; config: SimConfig; threads?: number; tuned?: number; lang?: Lang; gpu?: GpuMode; gpuTuned?: 'gpu' | 'cpu' }
+  | { type: 'init'; config: SimConfig; threads?: number; tuned?: number; lang?: Lang; gpu?: GpuMode; gpuTuned?: GpuCached }
   | { type: 'gpu'; mode: GpuMode }
   | { type: 'advance'; seconds: number }
   /** The thread count chosen in the settings: a number (within maxThreads), or 'auto' — the trial again. */
@@ -37,6 +38,7 @@ export type WorkerRequest =
   /** Exactly this many model steps, however long they take (the video recording, src/record/recorder.ts). */
   | { type: 'steps'; count: number }
   | { type: 'config'; config: SimConfig }
+  | { type: 'frame'; followStorm: boolean; motion: SimConfig['frameMotion'] }
   | { type: 'intervene'; intervention: Intervention }
   | { type: 'release'; buffer: ArrayBuffer }
   /** A saved state (src/core/state.ts) for the model just started with its settings. */
@@ -61,10 +63,12 @@ export interface Tuned { type: 'tuned'; threads: number; trial: { threads: numbe
  * the standard one (72 vs 67 ms); with fewer cores it wins there too.
  */
 export const GPU_BETTER = .95
-export interface GpuTuned { type: 'gpuTuned'; choice: 'gpu' | 'cpu'; gpuMs: number; cpuMs: number }
+export interface GpuTuned extends GpuCached { type: 'gpuTuned'; gpuMs: number; cpuMs: number }
+export interface GpuStatus { type: 'gpuStatus'; state: string; name: string }
 
 export interface Snapshot {
   type: 'snapshot'; buffer: ArrayBuffer; steps: number; time: number
+  frame: FrameState; frameChanged?: boolean; advanceComplete?: boolean
   rotation: RotationState; diagnostics: ModelDiagnostics
   /** The flashes since the previous snapshot, the counts since the start and the charge carried to the ground, C. */
   flashes: Flash[]; flashCount: { ic: number; cg: number }; chargeGround: number
@@ -74,7 +78,7 @@ export interface Snapshot {
   threads: number
   /**
    * The GPU: its name when the dynamics run on it; else 'off', 'starting', 'unavailable' (no WebGPU),
-   * 'cpu-transport' (a transport the GPU does not do) or 'error: …'.
+   * 'cpu-transport' (a transport the GPU does not do), 'cpu-fallback' (software adapter), or 'error: …'.
    */
   gpu?: string
   /** Mean time of the steps in this batch, ms: the whole step and the wait for the GPU's part of it. */
@@ -82,3 +86,5 @@ export interface Snapshot {
   /** The first snapshot after a 'load' request: the ones still on their way from before it are stale. */
   loaded?: boolean
 }
+
+export interface FrameRejected { type: 'frameRejected' }

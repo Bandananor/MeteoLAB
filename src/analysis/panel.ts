@@ -151,8 +151,8 @@ export class AnalysisPanel {
 
   /** The front where it is now (frontDistance = 0 over the domain), with its symbols on the side it moves to. */
   private drawFront(m: AtmosphereModel, X: (x: number) => number, Y: (y: number) => number) {
-    const f = m.config.frontLine!, { nx, ny, dx, dy, width, depth } = m.grid, [fx, fy] = m.frame, t = m.time, ctx = this.ctx
-    const s = Float64Array.from({ length: nx * ny }, (_, i) => frontDistance(f, (i % nx) * dx + fx * t, Math.floor(i / nx) * dy + fy * t, t, width, depth))
+    const f = m.config.frontLine!, { nx, ny, dx, dy, width, depth } = m.grid, [ox, oy] = m.frameOffset(), t = m.time, ctx = this.ctx
+    const s = Float64Array.from({ length: nx * ny }, (_, i) => frontDistance(f, (i % nx) * dx + ox, Math.floor(i / nx) * dy + oy, t, width, depth))
     const color = f.kind === 'cold' ? '#4f8fe0' : '#e0574f', a = f.heading * Math.PI / 180, ux = Math.sin(a), uy = Math.cos(a)
     // The line the model is told (thin, dashed), then the front as the cold air's edge at the ground (cold fronts; a
     // warm front's cold air retreats under the warm, and its line is drawn as set).

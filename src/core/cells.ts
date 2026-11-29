@@ -143,6 +143,11 @@ export class CellTracker {
 
   find(id: number | null) { return id === null ? null : this.cells.find(c => c.id === id) ?? null }
 
+  /** Keep the same ground-relative motion until the next estimate from the trail. */
+  rebaseMotion(du: number, dv: number) {
+    for (const cell of this.tracks) { cell.u += du; cell.v += dv }
+  }
+
   update(m: AtmosphereModel) {
     const { nx, ny, nz, layer, dx, dy, zs, hz } = m.grid, time = m.time
     if (time === this.time) return
@@ -191,12 +196,17 @@ export class CellTracker {
     }
 
     // Each old cell, shifted by its motion, claims the new core it overlaps most (the most cyclonic one after a split).
+    const [ox, oy] = m.frameOffset(), [prevX, prevY] = m.frameOffset(time - dt)
+    const changed = m.frameState.legs.at(-1)!.time > time - dt
+    const correctionX = changed ? m.frame[0] * dt - (ox - prevX) : 0
+    const correctionY = changed ? m.frame[1] * dt - (oy - prevY) : 0
     const overlaps = this.tracks.map(c => {
-      const sx = Math.round(c.u * dt / dx), sy = Math.round(c.v * dt / dy), hits = new Map<number, number>()
+      const moveX = c.u * dt + correctionX, moveY = c.v * dt + correctionY
+      const sx = Math.round(moveX / dx), sy = Math.round(moveY / dy), hits = new Map<number, number>()
       for (const a of c.columns) { const l = label[mod(a % nx + sx, nx) + nx * mod(Math.floor(a / nx) + sy, ny)]; if (l >= 0) hits.set(l, (hits.get(l) ?? 0) + 1) }
       if (!hits.size) {
         // No overlap (a small core that moved a full column): the nearest core within 4 km of where it should be now.
-        const px = c.x + c.u * dt, py = c.y + c.v * dt
+        const px = c.x + moveX, py = c.y + moveY
         let best = -1, bestD = 4000
         regions.forEach((r, k) => { const d = distance(m, px, py, r.x, r.y); if (d < bestD) { bestD = d; best = k } })
         if (best >= 0) hits.set(best, 1)
@@ -281,7 +291,14 @@ export class CellTracker {
     c.x = r.x; c.y = r.y
     while (c.trail.length > 2 && time - c.trail[1].t >= MOTION_WINDOW) c.trail.shift()
     const first = c.trail[0], span = time - first.t
-    if (span >= 60) { const end = c.trail[c.trail.length - 1]; c.u = (end.x - first.x) / span; c.v = (end.y - first.y) / span }
+    if (span >= 60) {
+      const end = c.trail[c.trail.length - 1]
+      c.u = (end.x - first.x) / span; c.v = (end.y - first.y) / span
+      if (m.frameState.legs.at(-1)!.time > first.t) {
+        const [ox, oy] = m.frameOffset(), [prevX, prevY] = m.frameOffset(first.t)
+        c.u += (ox - prevX) / span - m.frame[0]; c.v += (oy - prevY) / span - m.frame[1]
+      }
+    }
   }
 
   private advance(c: Cell, s: CellStats, time: number, dt: number, mesoZeta: number) {

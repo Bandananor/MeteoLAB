@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AtmosphereModel, createGrid, domainMotion, LARGE_GRID, stormMotion } from '.'
+import { applyState, AtmosphereModel, createGrid, domainMotion, domainPoint, LARGE_GRID, readState, saveState, stormMotion } from '.'
 import { QUIET, SUMMER_DAY, SUPERCELL } from './fixtures'
 
 const small = (config = QUIET) => new AtmosphereModel({ ...config }, createGrid({ nx: 16, ny: 12, nz: 20, width: 19_200, depth: 13_500, height: 15_000, bottomSpacing: 100 }))
@@ -51,5 +51,36 @@ describe('storm-following domain', () => {
     expect(big.width).toBe(2 * std.width); expect(big.depth).toBe(2 * std.depth)
     expect(big.dx).toBe(std.dx); expect(big.dy).toBe(std.dy); expect(big.nz).toBe(std.nz)
     expect(new AtmosphereModel({ ...QUIET, domain: 'large' }).grid.nx).toBe(80)
+  })
+
+  it('changes both components without moving the grid or changing the ground wind, then restores the path from disk', () => {
+    const m = small({ ...QUIET, frameMotion: [12, -4] }), i = 31
+    m.time = 600; m.rain[i] = .003; m.precipitation[i] = 4
+    const station = domainPoint(m, 10_000, 4000), u = m.u[i] + m.frame[0], v = m.v[i] + m.frame[1]
+    expect(m.changeFrame(true, [-3, 8])).toBe(true)
+    expect(m.time).toBe(600)
+    expect(domainPoint(m, 10_000, 4000)).toEqual(station)
+    expect(m.u[i] + m.frame[0]).toBeCloseTo(u, 5); expect(m.v[i] + m.frame[1]).toBeCloseTo(v, 5)
+    expect(m.rain[i]).toBeCloseTo(.003); expect(m.precipitation[i]).toBe(4)
+    m.time = 660
+    expect(m.frameOffset()).toEqual([7020, -1920]); expect(m.frameOffset(300)).toEqual([3600, -1200])
+    const copy = small(), saved = readState(saveState(m, m.config))
+    applyState(copy, saved)
+    expect(copy.frame).toEqual([-3, 8]); expect(copy.frameOffset()).toEqual(m.frameOffset()); expect(copy.u).toEqual(m.u)
+    expect(copy.changeFrame(false, copy.config.frameMotion)).toBe(true)
+    copy.time = 720; expect(copy.frameOffset()).toEqual([7020, -1920]); expect(copy.frame).toEqual([0, 0])
+    expect(copy.changeFrame(true, null)).toBe(true); expect(copy.frame).toEqual(domainMotion(copy.env))
+  })
+
+  it('rejects an unsafe change before touching wind, then can restore a legacy constant-frame state', () => {
+    const m = small({ ...QUIET, frameMotion: [8, 0] })
+    m.time = 30
+    const legacy = readState(saveState(m, m.config)); delete legacy.header.frame
+    m.u[0] = 113
+    expect(m.changeFrame(true, [-10, 0])).toBe(false)
+    expect(m.u[0]).toBe(113); expect(m.frame).toEqual([8, 0]); expect(m.frameOffset()).toEqual([240, 0])
+    m.u[0] = 0; expect(m.changeFrame(true, [10, 5])).toBe(true)
+    applyState(m, legacy)
+    expect(m.frame).toEqual([8, 0]); expect(m.frameOffset()).toEqual([240, 0]); expect(m.config.frameMotion).toEqual([8, 0])
   })
 })

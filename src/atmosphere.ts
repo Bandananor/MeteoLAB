@@ -7,7 +7,7 @@ import { isPhone, PHONE_THREADS } from './hud'
 import type { FieldMode } from './render/fields'
 import type { InterventionKind, UhLayer } from './core'
 import { type LayerMode, type Quality, StormView, type ViewSettings } from './render/view'
-import { type GpuMode, type GpuTuned, SNAPSHOT_COLUMNS, SNAPSHOT_FIELDS, type Snapshot, type Tuned, type WorkerRequest } from './simulation'
+import { type FrameRejected, type GpuCached, type GpuMode, type GpuStatus, type GpuTuned, SNAPSHOT_COLUMNS, SNAPSHOT_FIELDS, type Snapshot, type Tuned, type WorkerRequest } from './simulation'
 
 /** Where the browser keeps the settings' thread choice ('auto' or a number). */
 const THREAD_CHOICE = 'meteolab-threads-choice'
@@ -24,16 +24,21 @@ export function gpuChoice(): GpuMode {
   try { const v = localStorage.getItem(GPU_CHOICE); return v === 'off' || v === 'on' ? v : 'auto' } catch { return 'auto' }
 }
 type Grid3 = { nx: number; ny: number; nz: number }
-/** Where the browser keeps what the GPU trial chose, per device (its cores) and grid. */
-const gpuTunedKey = (g: Grid3) => `meteolab-gpu-tuned:${navigator.hardwareConcurrency || 1}:${g.nx}x${g.ny}x${g.nz}`
+/** A remembered GPU trial is valid only for the adapter the browser currently offers. */
+const gpuTunedKey = (g: Grid3) => `meteolab-gpu-tuned-v2:${navigator.hardwareConcurrency || 1}:${g.nx}x${g.ny}x${g.nz}`
 /**
  * Where the browser keeps the thread count the trial found fastest, per device (its cores), grid and whether the GPU
  * takes the transport (the CPU threads do less then, and their best count differs).
  */
 const tunedKey = (g: Grid3, withGpu: boolean) => `meteolab-threads:${navigator.hardwareConcurrency || 1}:${g.nx}x${g.ny}x${g.nz}${withGpu ? ':gpu' : ''}`
 /** What the GPU trial chose here before for this grid ('auto'), if anything. */
-function gpuTuned(g: Grid3): 'gpu' | 'cpu' | undefined {
-  try { const v = localStorage.getItem(gpuTunedKey(g)); return v === 'gpu' || v === 'cpu' ? v : undefined } catch { return undefined }
+function gpuTuned(g: Grid3): GpuCached | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(gpuTunedKey(g)) ?? 'null') as Partial<GpuCached> | null
+    if (saved && (saved.choice === 'gpu' || saved.choice === 'cpu') && typeof saved.adapter === 'string' && saved.adapter) {
+      return { choice: saved.choice, adapter: saved.adapter }
+    }
+  } catch { /* not kept */ }
 }
 
 /** How often the live sounding (src/core/live.ts) and everything derived from it is recomputed, s of model time. */
@@ -66,6 +71,7 @@ export class Atmosphere implements ViewSettings {
    * worker ran the whole queue and the model time jumped minutes ahead (seen with ice, as the anvil grew).
    */
   private inFlight = false; private waiting = 0
+  private frameRequest: { done: Promise<boolean | undefined>; resolve: (accepted?: boolean) => void } | null = null
   /**
    * The environment now (src/core/live.ts): the sounding, the standard parcels, Bunkers motion, SRH, SCP and STP,
    * recomputed every LIVE_EVERY s of model time; at the start, the starting environment.
@@ -96,6 +102,7 @@ export class Atmosphere implements ViewSettings {
   private tunedKey = ''
   /** The GPU as the worker reports it: its name when the dynamics run on it, else 'off', 'starting', 'unavailable', 'error: …'. */
   gpu = 'off'
+  gpuName = ''
   /** Mean step time of the last batch, ms, and the GPU's part of it. */
   stepMs = { step: 0, gpu: 0 }
   /** The GPU trial's result in this run: the choice and the mean step with the GPU and without, ms (null: none ran). */
@@ -150,18 +157,22 @@ export class Atmosphere implements ViewSettings {
     // A number chosen in the settings (threadChoice) wins over both, and there is no trial then.
     // With the GPU on 'auto' and no choice remembered for this grid, the GPU trial runs first and the thread trial after it.
     const grid = this.mirror.grid, gpuMode = gpuChoice(), gpuKnown = gpuMode === 'auto' ? gpuTuned(grid) : undefined
-    const withGpu = 'gpu' in navigator && (gpuMode === 'on' || gpuKnown === 'gpu')
+    const withGpu = 'gpu' in navigator && (gpuMode === 'on' || gpuKnown?.choice === 'gpu')
     const chosen = threadChoice(), asked = Number(new URLSearchParams(location.search).get('threads')) || (chosen === 'auto' ? 0 : chosen)
     const threads = asked || (isPhone() ? PHONE_THREADS : undefined), key = tunedKey(grid, withGpu)
     let tuned: number | undefined
     if (!asked && (gpuMode !== 'auto' || gpuKnown)) try { tuned = Number(localStorage.getItem(key)) || undefined } catch { /* not kept */ }
     this.tunedKey = key
-    this.worker.addEventListener('message', (event: MessageEvent<Snapshot | Tuned | GpuTuned>) => {
+    this.worker.addEventListener('message', (event: MessageEvent<Snapshot | Tuned | GpuTuned | GpuStatus | FrameRejected>) => {
       const d = event.data
+      if (d.type === 'frameRejected') { this.finishFrameChange(false); return }
+      if (d.type === 'gpuStatus') { this.gpu = d.state; this.gpuName = d.name; return }
       if (d.type === 'tuned') { this.tuning = d.trial; if (!Number(new URLSearchParams(location.search).get('threads')) && threadChoice() === 'auto') try { localStorage.setItem(this.tunedKey, String(d.threads)) } catch { /* not kept */ } return }
       if (d.type === 'gpuTuned') {
         this.gpuTrial = { choice: d.choice, gpuMs: d.gpuMs, cpuMs: d.cpuMs }; this.tunedKey = tunedKey(grid, d.choice === 'gpu')
-        if (gpuChoice() === 'auto' && !new URLSearchParams(location.search).get('gpu')) try { localStorage.setItem(gpuTunedKey(grid), d.choice) } catch { /* not kept */ }
+        if (d.adapter && gpuChoice() === 'auto' && !new URLSearchParams(location.search).get('gpu')) {
+          try { localStorage.setItem(gpuTunedKey(grid), JSON.stringify({ choice: d.choice, adapter: d.adapter } satisfies GpuCached)) } catch { /* not kept */ }
+        }
         return
       }
       this.receive(d)
@@ -174,6 +185,24 @@ export class Atmosphere implements ViewSettings {
   get model() { return this.mirror }
   /** Bunkers motion, SRH, SCP and STP of the live sounding. */
   get storm() { return this.live.storm }
+
+  get changingFrame() { return this.frameRequest !== null }
+
+  /** Apply at a step boundary, including while the simulation is paused. */
+  setFrameMotion(followStorm: boolean, motion: SimConfig['frameMotion']) {
+    if (this.replay || this.held || this.frameRequest) return Promise.resolve(false)
+    let resolve!: (accepted?: boolean) => void
+    const done = new Promise<boolean | undefined>(finish => { resolve = finish })
+    this.frameRequest = { done, resolve }
+    this.post({ type: 'frame', followStorm, motion })
+    return done
+  }
+
+  private finishFrameChange(accepted?: boolean) {
+    const request = this.frameRequest
+    this.frameRequest = null
+    request?.resolve(accepted)
+  }
 
   /** Sends the real elapsed time (and any slider change) to the worker; the fields arrive with the next snapshot. */
   advance(realDt: number) {
@@ -193,7 +222,10 @@ export class Atmosphere implements ViewSettings {
   get recording() { return !!this.held }
   /** Stops the run's own clock: once the batch in flight has arrived, the state now is held. */
   async startRecording() {
-    while (this.inFlight) await new Promise<void>(resolve => { this.arrived = resolve })
+    while (this.inFlight || this.frameRequest) {
+      if (this.frameRequest) await this.frameRequest.done
+      else await new Promise<void>(resolve => { this.arrived = resolve })
+    }
     const data = this.pack()
     this.held = [{ time: this.mirror.time, data }, { time: this.mirror.time, data: data.slice() }]
   }
@@ -297,8 +329,8 @@ export class Atmosphere implements ViewSettings {
     const s = this.stations[index]
     if (!s) return false
     // Across periodic edges the station's ground point is wrapped into the domain's span; the observer's is not (they may stand outside it).
-    const d = domainPoint(this.mirror, s.x, s.y), [fu, fv] = this.mirror.frame, t = this.mirror.time
-    this.view.stand({ x: d.x + fu * t, y: d.y + fv * t }); return true
+    const d = domainPoint(this.mirror, s.x, s.y), [ox, oy] = this.mirror.frameOffset()
+    this.view.stand({ x: d.x + ox, y: d.y + oy }); return true
   }
   leaveGround() { this.view.leaveGround() }
   get fromGround() { return this.view.fromGround }
@@ -310,7 +342,7 @@ export class Atmosphere implements ViewSettings {
   replayLightning(rate: number) { return this.view.replayLightning(rate) }
   /** The camera's settings (StormView.setGrade). */
   setGrade(g: CameraGrade) { this.view.setGrade(g) }
-  dispose() { this.worker.terminate(); this.view.dispose() }
+  dispose() { this.worker.terminate(); this.finishFrameChange(); this.view.dispose() }
   sounding() { return this.live.sounding }
 
   private derive(env: Environment, time: number, quiet: number, all: boolean): Live {
@@ -358,7 +390,14 @@ export class Atmosphere implements ViewSettings {
   }
 
   /** Continues from a saved state (this Atmosphere must have been built with its settings): the page and the worker. */
-  loadState(state: SavedState, buffer: ArrayBuffer) { applyState(this.mirror, state); this.awaitingLoad = true; this.live = this.derive(this.mirror.env, -LIVE_EVERY, 1, false); this.post({ type: 'load', buffer }, [buffer]) }
+  loadState(state: SavedState, buffer: ArrayBuffer) {
+    this.finishFrameChange()
+    applyState(this.mirror, state)
+    this.config.followStorm = this.mirror.frameState.followStorm
+    this.config.frameMotion = this.mirror.frameState.motion
+    this.awaitingLoad = true; this.live = this.derive(this.mirror.env, -LIVE_EVERY, 1, false)
+    this.post({ type: 'load', buffer }, [buffer])
+  }
 
   perturb(nx: number, ny: number, strength = 1) { this.intervene('thermal', nx, ny, strength) }
   /** An intervention (core/intervene.ts) where the screen point (nx, ny, 0-1) meets the ground. */
@@ -379,8 +418,13 @@ export class Atmosphere implements ViewSettings {
   private receive(s: Snapshot) {
     if (this.awaitingLoad && !s.loaded) { this.post({ type: 'release', buffer: s.buffer }, [s.buffer]); this.inFlight = false; const arrived = this.arrived; this.arrived = null; arrived?.(); return }
     this.awaitingLoad = false
-    const m = this.mirror, data = new Float32Array(s.buffer)
+    const m = this.mirror, data = new Float32Array(s.buffer), [oldU, oldV] = m.frame
     this.unpack(data)
+    m.restoreFrame(s.frame)
+    const [u, v] = m.frame
+    if (u !== oldU || v !== oldV) this.cells.rebaseMotion(oldU - u, oldV - v)
+    this.config.followStorm = s.frame.followStorm
+    this.config.frameMotion = s.frame.motion
     // Recording: the older state held gives way to this one.
     if (this.held) { const [a, b] = this.held; a.data.set(data); a.time = s.time; this.held = [b, a] }
     m.time = s.time; Object.assign(m.rotation, s.rotation); this.latest = s.diagnostics; this.threads = s.threads; this.gpu = s.gpu ?? 'off'; if (s.stepMs) this.stepMs = s.stepMs
@@ -390,7 +434,8 @@ export class Atmosphere implements ViewSettings {
     m.flashes.push(...s.flashes); m.flashCount = s.flashCount; m.chargeGround = s.chargeGround; m.added = s.added; if (s.water) m.water = s.water; if (s.charge) m.charge = s.charge
     if (m.flashes.length > KEPT_FLASHES) m.flashes.splice(0, m.flashes.length - KEPT_FLASHES)
     this.post({ type: 'release', buffer: s.buffer }, [s.buffer])
-    this.inFlight = false
+    const advanceComplete = !s.frameChanged || s.advanceComplete
+    if (advanceComplete) this.inFlight = false
     // Cells move about a grid column a minute: every 6 s of model time is plenty.
     if (!(m.time - this.cells.time < 6)) { this.cells.update(m); this.view.setFlanks(this.cells.cells.flatMap(c => c.flanks ? [c.flanks] : [])) }
     if (this.stations.length) { for (const s of this.stations) s?.observe(m); this.markStations() }
@@ -404,6 +449,7 @@ export class Atmosphere implements ViewSettings {
     }
     if (!(m.time - this.live.time < LIVE_EVERY && m.time >= this.live.time)) { const l = liveSounding(m); this.live = this.derive(l.env, m.time, l.quiet, l.all) }
     this.view.afterAdvance(s.steps * DT)
-    const arrived = this.arrived; this.arrived = null; arrived?.()
+    if (s.frameChanged) this.finishFrameChange(true)
+    if (advanceComplete) { const arrived = this.arrived; this.arrived = null; arrived?.() }
   }
 }

@@ -4,7 +4,7 @@
 // step needs (fall speeds, pressure, the ground under the moving domain) it recomputes from these.
 import { L } from '../i18n'
 import type { SimConfig } from './config'
-import type { AtmosphereModel } from './model'
+import type { AtmosphereModel, FrameState } from './model'
 
 export const STATE_FIELDS = ['u', 'v', 'w', 'theta', 'q', 'cloud', 'rain', 'cold', 'ice', 'snow', 'graupel', 'hail', 'chargeIce', 'chargeGraupel', 'chargeRain', 'chargeAir', 'iceNumber', 'rainNumber', 'graupelNumber', 'graupelVolume', 'hailNumber', 'hailVolume'] as const
 export const STATE_COLUMNS = ['precipitation', 'hailGround', 'hailSize'] as const
@@ -23,17 +23,20 @@ export interface StateHeader {
   /** Since 3.0 (optional, no new version): the water budget's flows and what was put in by hand, so the budget goes on. */
   water?: { condensed: number; evaporated: number; rainEvaporated: number; surface: number; start: number }; added?: { heat: number; vapour: number; count: number }
   charge?: { separated: number; ic: number; cgNegative: number; cgPositive: number; precipitation: number; conduction: number }
+  /** The moving grid's trajectory, including any velocity changes made during the run. */
+  frame?: FrameState
 }
 export interface SavedState { header: StateHeader; data: Float32Array }
 
-type StateModel = Pick<AtmosphereModel, 'grid' | 'time' | 'rotation' | 'chargeGround' | 'flashCount' | 'flashes' | 'water' | 'added' | 'charge' | (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]>
+type StateModel = Pick<AtmosphereModel, 'grid' | 'time' | 'frameState' | 'initialFrame' | 'restoreFrame' | 'rotation' | 'chargeGround' | 'flashCount' | 'flashes' | 'water' | 'added' | 'charge' | (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]>
 
 /** The fields a file of this version holds. */
 const fieldsOf = (version: number) => version === 1 ? STATE_FIELDS.slice(0, V1_FIELDS) : version === 2 ? STATE_FIELDS.slice(0, V2_FIELDS) : version === 3 ? STATE_FIELDS.slice(0, V3_FIELDS) : version === 4 ? STATE_FIELDS.slice(0, V4_FIELDS) : STATE_FIELDS
 
 export function saveState(m: StateModel, config: SimConfig): ArrayBuffer {
   const { nx, ny, nz, n, layer } = m.grid
-  const header: StateHeader = { format: 'meteolab-state', version: VERSION, config, time: m.time, persisted: m.rotation.persisted, nx, ny, nz, chargeGround: m.chargeGround, flashCount: { ...m.flashCount }, water: { ...m.water }, added: { ...m.added }, charge: { ...m.charge } }
+  const frame = m.frameState, settings = { ...config, followStorm: frame.followStorm, frameMotion: frame.motion }
+  const header: StateHeader = { format: 'meteolab-state', version: VERSION, config: settings, frame, time: m.time, persisted: m.rotation.persisted, nx, ny, nz, chargeGround: m.chargeGround, flashCount: { ...m.flashCount }, water: { ...m.water }, added: { ...m.added }, charge: { ...m.charge } }
   const json = new TextEncoder().encode(JSON.stringify(header)), start = Math.ceil((8 + json.length) / 4) * 4
   const buffer = new ArrayBuffer(start + (STATE_FIELDS.length * n + STATE_COLUMNS.length * layer) * 4), bytes = new Uint8Array(buffer)
   bytes.set(new TextEncoder().encode(MAGIC)); new DataView(buffer).setUint32(4, json.length, true); bytes.set(json, 8)
@@ -53,6 +56,13 @@ export function readState(buffer: ArrayBuffer): SavedState {
   try { header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, length))) } catch { throw new Error(L('заголовок файла повреждён', 'the file’s header is damaged')) }
   if (header?.format !== 'meteolab-state' || (header.version !== VERSION && header.version !== 4 && header.version !== 3 && header.version !== 2 && header.version !== 1)) throw new Error(L('неизвестный формат или версия файла', 'unknown file format or version'))
   for (const k of ['time', 'persisted', 'nx', 'ny', 'nz'] as const) if (!Number.isFinite(header[k]) || header[k] < 0) throw new Error(L('заголовок файла повреждён', 'the file’s header is damaged'))
+  const pair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)
+  const f = header.frame
+  if (f !== undefined && (!f || !Array.isArray(f.legs) || !f.legs.length || f.legs[0]?.time !== 0
+    || f.legs.some((leg, i) => !leg || !Number.isFinite(leg.time) || leg.time > header.time || (i > 0 && leg.time <= f.legs[i - 1].time) || !pair(leg.offset) || !pair(leg.velocity))
+    || (f.followStorm !== undefined && typeof f.followStorm !== 'boolean') || (f.motion != null && !pair(f.motion)))) {
+    throw new Error(L('движение области в файле повреждено', 'the file’s domain motion is damaged'))
+  }
   const start = Math.ceil((8 + length) / 4) * 4, cells = header.nx * header.ny, size = fieldsOf(header.version).length * cells * header.nz + STATE_COLUMNS.length * cells
   if (buffer.byteLength !== start + size * 4) throw new Error(L('размер файла не сходится с сеткой', 'the file’s size does not match the grid'))
   return { header, data: new Float32Array(buffer, start, size) }
@@ -70,6 +80,9 @@ export function applyState(m: StateModel, state: SavedState) {
   for (const k of fieldsOf(h.version)) { m[k].set(state.data.subarray(o, o + n)); o += n }
   for (const k of STATE_COLUMNS) { m[k].set(state.data.subarray(o, o + layer)); o += layer }
   m.time = h.time; m.rotation.persisted = h.persisted
+  const settings = h.config as Partial<SimConfig> | null | undefined
+  m.restoreFrame(h.frame ?? m.initialFrame({ followStorm: typeof settings?.followStorm === 'boolean' ? settings.followStorm : undefined,
+    frameMotion: settings?.frameMotion === null || (Array.isArray(settings?.frameMotion) && settings.frameMotion.length === 2 && settings.frameMotion.every(Number.isFinite)) ? settings.frameMotion : undefined }))
   // The rotation diagnostics are not saved: recomputed from the fields (on a model; not on a bare holder of fields).
   ;(m as { refreshRotation?: () => void }).refreshRotation?.()
   m.chargeGround = h.chargeGround ?? 0; m.flashCount = { ic: h.flashCount?.ic ?? 0, cg: h.flashCount?.cg ?? 0 }

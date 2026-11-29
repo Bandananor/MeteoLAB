@@ -108,6 +108,14 @@ export const COLD_POOL = { deficit: 6, depth: 2500, noise: .2 }
 
 /** Safety limits of the horizontal and vertical velocity, m/s (see AtmosphereModel.clipped). */
 export const U_LIMIT = 120, W_LIMIT = 100
+
+type FrameVelocity = readonly [number, number]
+interface FrameLeg { time: number; offset: FrameVelocity; velocity: FrameVelocity }
+export interface FrameState {
+  followStorm?: boolean
+  motion?: SimConfig['frameMotion']
+  legs: readonly FrameLeg[]
+}
 /** Updraught (m/s) of the 2-5 km nodes that count as an updraught core for RotationState.coreZeta. */
 export const CORE_ROTATION_W = 10
 /**
@@ -305,7 +313,9 @@ export class AtmosphereModel implements TaskModel {
    * Velocity of the domain over the ground (u, v, m/s; see SimConfig.followStorm). The model's winds are relative to the
    * domain; the environmental wind it relaxes to (uEnv, vEnv) is the ground-relative one minus the frame velocity.
    */
-  readonly frame: readonly [number, number]
+  get frame() { return this.frameState.legs[this.frameState.legs.length - 1].velocity }
+  private motionState: FrameState
+  get frameState(): FrameState { return this.motionState }
   private readonly uEnv: Float64Array; private readonly vEnv: Float64Array
   /** Share of each ground column covered by the city (SimConfig.city), and that share under each column this step. */
   readonly cityGround: Float32Array; private readonly cityNow: Float32Array
@@ -334,7 +344,7 @@ export class AtmosphereModel implements TaskModel {
     const shared = (name: string, length = grid.n) => this.memory.f32(name, length)
     this.env = new Environment(config, grid, profile ?? environmentProfile(config, grid.height))
     // Terrain is fixed to the ground: the domain does not follow the storm over it.
-    this.frame = config.followStorm === false || config.terrain ? [0, 0] : config.frameMotion ?? domainMotion(this.env)
+    this.motionState = this.initialFrame(config)
     this.uEnv = this.env.u.map(u => u - this.frame[0]); this.vEnv = this.env.v.map(v => v - this.frame[1])
     this.sunNow = shared('sunNow', grid.layer); this.opticalDepth = new Float64Array(grid.layer); if (!options.attach) this.sunNow.fill(1)
     this.patternNow = shared('patternNow', grid.layer); this.cityNow = shared('cityNow', grid.layer); this.zoneShareNow = shared('zoneShareNow', grid.layer); this.zoneThetaNow = shared('zoneThetaNow', grid.layer); this.zoneVapourNow = shared('zoneVapourNow', grid.layer); this.groundCell = new Int32Array(grid.layer * 4); this.groundWeight = new Float64Array(grid.layer * 4)
@@ -414,7 +424,7 @@ export class AtmosphereModel implements TaskModel {
     }
     // The moving front's cold air, from the start.
     if (this.config.frontLine) for (let z = 0; z < nz && zs[z] < this.config.frontLine.depth * 1000 + FRONT_BLUR; z++)
-      for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const i = x + nx * (y + ny * z), d = this.frontalAt(x, y, zs[z])[0]; this.theta[i] -= d; this.q[i] *= coldMoisture(d) }
+      for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const i = x + nx * (y + ny * z), d = this.frontalAt(x, y, zs[z], 0, 0)[0]; this.theta[i] -= d; this.q[i] *= coldMoisture(d) }
     // The zones' air near the ground, from the start (the domain is still over its starting ground).
     const zones = this.zoneGround
     if (zones) for (let z = 0; z < nz && zs[z] < ZONE_DEPTH; z++) {
@@ -634,7 +644,49 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** Distance the domain has moved over the ground since the start (m east, m north). */
-  frameOffset() { return [this.frame[0] * this.time, this.frame[1] * this.time] as const }
+  frameOffset(time = this.time): FrameVelocity {
+    const { legs } = this.frameState
+    let k = legs.length - 1
+    while (k > 0 && time < legs[k].time) k--
+    const { time: since, offset, velocity } = legs[k], dt = time - since
+    return [offset[0] + velocity[0] * dt, offset[1] + velocity[1] * dt]
+  }
+
+  initialFrame({ followStorm, frameMotion: motion }: Pick<SimConfig, 'followStorm' | 'frameMotion'>): FrameState {
+    const velocity = this.config.terrain || followStorm === false ? [0, 0] as const : motion ?? domainMotion(this.env)
+    return { followStorm, motion, legs: [{ time: 0, offset: [0, 0], velocity }] }
+  }
+
+  /** Snapshots, saved states and helper threads already have winds in the new frame. */
+  restoreFrame(state: FrameState) {
+    const [oldU, oldV] = this.frame
+    this.motionState = state
+    const [u, v] = this.frame
+    this.config.followStorm = state.followStorm
+    this.config.frameMotion = state.motion
+    if (u !== oldU || v !== oldV) for (let z = 0; z < this.grid.nz; z++) {
+      this.uEnv[z] = this.env.u[z] - u
+      this.vEnv[z] = this.env.v[z] - v
+    }
+  }
+
+  /** Rebase at a step boundary, keeping ground-relative wind and the current position of the grid. */
+  changeFrame(followStorm: boolean, motion: SimConfig['frameMotion']) {
+    if (this.config.terrain || (motion && !motion.every(Number.isFinite))) return false
+    const velocity = this.initialFrame({ followStorm, frameMotion: motion }).legs[0].velocity
+    const [oldU, oldV] = this.frame, du = oldU - velocity[0], dv = oldV - velocity[1]
+    let legs = this.frameState.legs
+    if (du || dv) {
+      const { u, v, grid: { n } } = this
+      for (let i = 0; i < n; i++) if (Math.abs(u[i] + du) > U_LIMIT || Math.abs(v[i] + dv) > U_LIMIT) return false
+      const offset = this.frameOffset()
+      if (legs[legs.length - 1].time === this.time) legs = legs.slice(0, -1)
+      legs = [...legs, { time: this.time, offset, velocity }]
+      for (let i = 0; i < n; i++) { u[i] += du; v[i] += dv }
+    }
+    this.restoreFrame({ followStorm, motion, legs })
+    return true
+  }
 
   /**
    * The ground under the domain this step: the surface pattern under each column and the four ground columns (with
@@ -1304,11 +1356,11 @@ export class AtmosphereModel implements TaskModel {
    * How much colder the moving front (SimConfig.frontLine) keeps the air at node column (x, y) and height alt now, K,
    * and whether the column lies in the band behind a warm front (where the air is pulled back to the warm air).
    */
-  private frontalAt(x: number, y: number, alt: number): [number, boolean] {
+  private frontalAt(x: number, y: number, alt: number, ox: number, oy: number): [number, boolean] {
     const f = this.config.frontLine
     if (!f) return [0, false]
-    const { dx, dy, width, depth } = this.grid, [fx, fy] = this.frame
-    const s = frontDistance(f, x * dx + fx * this.time, y * dy + fy * this.time, this.time, width, depth)
+    const { dx, dy, width, depth } = this.grid
+    const s = frontDistance(f, x * dx + ox, y * dy + oy, this.time, width, depth)
     return [frontalDeficit(f, s, alt), f.kind === 'warm' && s <= 0 && s > -WARM_BAND]
   }
 
@@ -1369,6 +1421,7 @@ export class AtmosphereModel implements TaskModel {
     const spongeStart = Math.max(cfg.tropopause * 1000 + 2500, 14_000), keep = Math.exp(-this.windRelaxation * dt)
     // Distance of each column from the nearest domain edge (the seam between the last and the first node), m.
     const edges = this.edges(), relaxed = edges === 'relaxed' || edges === 'relaxed-x', onlyX = edges === 'relaxed-x', front = cfg.front ?? 0, zones = this.zoneGround !== null, frontTop = cfg.frontLine ? cfg.frontLine.depth * 1000 + FRONT_BLUR : -1, frontPull = 1 - Math.exp(-dt / FRONTAL_TIME), { dx, dy } = this.grid
+    const [ox, oy] = this.frameOffset()
     const edgeX = this.edgeX ??= Float64Array.from({ length: nx }, (_, x) => Math.min(x + .5, nx - .5 - x) * dx)
     const edgeY = this.edgeY ??= Float64Array.from({ length: ny }, (_, y) => Math.min(y + .5, ny - .5 - y) * dy)
     {
@@ -1498,7 +1551,7 @@ export class AtmosphereModel implements TaskModel {
           // The moving front: inside its cold air the air is pulled to the colder profile; behind a warm front, back to the
           // warm air (outside both, nothing: the storms' outflow and the front's own density current move freely).
           if (frontTop > alt) {
-            const [d, behindWarm] = this.frontalAt(x, y, alt)
+            const [d, behindWarm] = this.frontalAt(x, y, alt, ox, oy)
             if (d > .01 || behindWarm) { mark = theta[i]; theta[i] = lerp(theta[i], thEnv - d, frontPull); if (budget) { pulled += theta[i] - mark; pull(i, 1 - frontPull) }; q[i] = lerp(q[i], qEnv * coldMoisture(d), frontPull) }
           }
           // Zones of the environment: inside one, the air near the ground is pulled to the zone's profile, in proportion to
@@ -1515,7 +1568,7 @@ export class AtmosphereModel implements TaskModel {
             const d = onlyX ? edgeX[x] : Math.min(edgeX[x], edgeY[y])
             if (d < EDGE_ZONE) {
               const s = 1 - Math.exp(-dt / EDGE_TIME * (1 - d / EDGE_ZONE) ** 2), k = 1 - s
-              u[i] = lerp(u[i], ue, s); v[i] = lerp(v[i], ve, s); w[i] *= k; const fd = frontTop > alt ? this.frontalAt(x, y, alt)[0] : 0
+              u[i] = lerp(u[i], ue, s); v[i] = lerp(v[i], ve, s); w[i] *= k; const fd = frontTop > alt ? this.frontalAt(x, y, alt, ox, oy)[0] : 0
               mark = theta[i]; theta[i] = lerp(theta[i], thEnv - this.frontDeficit(x, y, alt) - fd, s); if (budget) { pulled += theta[i] - mark; pull(i, k) }; q[i] = lerp(q[i], qEnv * coldMoisture(fd), s)
               cloud[i] *= k; rain[i] *= k; this.rainNumber[i] *= k; this.graupelNumber[i] *= k; this.graupelVolume[i] *= k; this.hailNumber[i] *= k; this.hailVolume[i] *= k; ice[i] *= k; iceNumber[i] *= k; snow[i] *= k; graupel[i] *= k; hail[i] *= k; cold[i] *= k
               if (electric) { cI[i] *= k; cG[i] *= k; cR[i] *= k; cA[i] *= k }
@@ -1562,12 +1615,13 @@ export class AtmosphereModel implements TaskModel {
 
   /** The settings helper threads must follow (threads.ts): the config and the model's switches. */
   settings() {
-    return JSON.stringify({ config: this.config, microphysics: this.microphysics, transport: this.transport, rainFormation: this.rainFormation, windRelaxation: this.windRelaxation, spongeRate: this.spongeRate, fixedViscosity: this.fixedViscosity, transportSlabs: this.transportSlabs, pressureInStages: this.pressureInStages, rainIntercept: this.rainIntercept, turbulenceWidth: this.turbulenceWidth, verticalLength: this.verticalLength, verticalMixing: this.verticalMixing, moistStability: this.moistStability, rainMoments: this.rainMoments, iceMoments: this.iceMoments, rainBreakup: this.rainBreakup })
+    return JSON.stringify({ config: this.config, frame: this.frameState, microphysics: this.microphysics, transport: this.transport, rainFormation: this.rainFormation, windRelaxation: this.windRelaxation, spongeRate: this.spongeRate, fixedViscosity: this.fixedViscosity, transportSlabs: this.transportSlabs, pressureInStages: this.pressureInStages, rainIntercept: this.rainIntercept, turbulenceWidth: this.turbulenceWidth, verticalLength: this.verticalLength, verticalMixing: this.verticalMixing, moistStability: this.moistStability, rainMoments: this.rainMoments, iceMoments: this.iceMoments, rainBreakup: this.rainBreakup })
   }
 
   applySettings(json: string) {
     const s = JSON.parse(json)
     Object.assign(this.config, s.config)
+    if (s.frame) this.restoreFrame(s.frame)
     this.microphysics = s.microphysics; this.transport = s.transport; this.rainFormation = s.rainFormation; this.windRelaxation = s.windRelaxation; this.spongeRate = s.spongeRate ?? .06; this.fixedViscosity = s.fixedViscosity; this.transportSlabs = s.transportSlabs; this.pressureInStages = s.pressureInStages; this.rainIntercept = s.rainIntercept; this.turbulenceWidth = s.turbulenceWidth; this.verticalLength = s.verticalLength; this.verticalMixing = s.verticalMixing; this.moistStability = s.moistStability ?? 'thetae'; this.rainMoments = s.rainMoments ?? 1; this.iceMoments = s.iceMoments ?? 1; this.rainBreakup = s.rainBreakup ?? 'none'
   }
 

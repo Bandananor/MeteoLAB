@@ -4,12 +4,15 @@ import { L } from '../i18n'
 import { type Flash, type Grid, peakCurrents } from '../core'
 
 /** What the detector needs of the model: the grid, the domain's motion over the ground (m/s) and the time now. */
-export interface DetectorSource { grid: Grid; frame: readonly [number, number]; time: number }
+export interface DetectorSource { grid: Grid; frame: readonly [number, number]; time: number; frameOffset?(time?: number): readonly [number, number] }
 
 /** Where a flash's point (grid node) is now relative to the domain, m: the ground stays, the domain moved on with the storm. */
 export function nodeNow(m: DetectorSource, flash: Flash, node: number) {
   const { nx, layer, dx, dy, zs } = m.grid, z = Math.floor(node / layer), y = Math.floor((node - z * layer) / nx), x = node - z * layer - y * nx, ago = m.time - flash.time
-  return { x: x * dx - m.frame[0] * ago, y: y * dy - m.frame[1] * ago, z: zs[z] }
+  const now = m.frameOffset?.(), then = m.frameOffset?.(flash.time)
+  const ox = now && then ? now[0] - then[0] : m.frame[0] * ago
+  const oy = now && then ? now[1] - then[1] : m.frame[1] * ago
+  return { x: x * dx - ox, y: y * dy - oy, z: zs[z] }
 }
 
 /**

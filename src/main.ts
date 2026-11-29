@@ -211,14 +211,14 @@ app.innerHTML = `<div class="app">
         ${group(L('Численная схема и расчёт', 'Numerics and computation'), `
           <div class="field" title="${L('Точный перенос (WENO 5-го порядка, по умолчанию) почти не размывает восходящие потоки и сам сохраняет массу воды. Быстрый (полулагранжев) примерно вдвое дешевле, но размывает потоки: в сильном сдвиге термик не стартует', 'Accurate transport (5th-order WENO, the default) hardly smears the updraughts and conserves the water mass by itself. Fast (semi-Lagrangian) costs about half as much but smears them: in strong shear the thermal does not start')}"><span class="field__label">${L('Перенос', 'Transport')}</span><span class="select"><select id="transport"><option value="weno">${L('Точный (WENO5)', 'Accurate (WENO5)')}</option><option value="semi-lagrangian">${L('Быстрый (полулагранжев)', 'Fast (semi-Lagrangian)')}</option></select></span></div>
           <label class="field" title="${L('Авто: правая ячейка по Банкерсу при сдвиге 0–6 км от 15 м/с, иначе средний ветер 0–6 км. Ручной режим задаёт скорость области относительно земли.', 'Auto: the Bunkers right mover with 0–6 km shear of at least 15 m/s, otherwise the 0–6 km mean wind. Manual sets the domain velocity relative to the ground.')}">
-            <span class="field__label">${L('Движение области', 'Domain motion')}${RESTART}</span><span class="select"><select id="frameMode" aria-describedby="frameTerrain"><option value="auto">${L('Авто', 'Auto')}</option><option value="fixed">${L('Неподвижная', 'Fixed')}</option><option value="manual">${L('Вручную', 'Manual')}</option></select></span>
+            <span class="field__label">${L('Движение области', 'Domain motion')}</span><span class="select"><select id="frameMode" aria-describedby="frameTerrain"><option value="auto">${L('Авто', 'Auto')}</option><option value="fixed">${L('Неподвижная', 'Fixed')}</option><option value="manual">${L('Вручную', 'Manual')}</option></select></span>
           </label>
           <p class="t-caption" id="frameTerrain" hidden>${L('При включённом рельефе область остаётся неподвижной.', 'The domain is fixed when terrain is enabled.')}</p>
           <form id="frameManual" class="frame-manual" hidden>
             <label class="field"><span class="field__label">${L('Запад–восток', 'West–east')}</span><input class="input" id="frameEast" type="number" min="-100" max="100" step="any" required aria-describedby="frameUnits"></label>
             <label class="field"><span class="field__label">${L('Юг–север', 'South–north')}</span><input class="input" id="frameNorth" type="number" min="-100" max="100" step="any" required aria-describedby="frameUnits"></label>
             <p class="t-caption" id="frameUnits">${L('м/с. Плюс — на восток или север, минус — на запад или юг.', 'm/s. Positive is eastward or northward, negative is westward or southward.')}</p>
-            <button type="submit" class="btn">${L('Применить скорость', 'Apply motion')}${RESTART}</button>
+            <button type="submit" class="btn">${L('Применить скорость', 'Apply motion')}</button>
           </form>
           <label class="check" title="${L('Электризация облака и молнии: заряд на крупе, кристаллах и каплях, поле и разряды (IC и в землю). Выключение ускоряет расчёт примерно на четверть; погода от этого не меняется — заряд не влияет на движение воздуха', 'Cloud electrification and lightning: charge on graupel, crystals and drops, the field and the discharges (IC and to the ground). Turning it off speeds the run up by about a quarter; the weather stays the same — the charge does not move the air')}"><input type="checkbox" id="lightning" checked> ${L('Молнии', 'Lightning')}${RESTART}</label>
           <div class="field" title="${L('Большая область — 96 × 72 км с тем же шагом: ячейкам просторнее, но расчёт примерно в 4 раза медленнее. Мезомасштаб — до 288 × 216 км с шагом 2 км, для линий шквалов и МКС', 'Large domain — 96 × 72 km at the same spacing: more room for the cells, but the run is about 4 times slower. Mesoscale — up to 288 × 216 km at 2 km spacing, for squall lines and MCSs')}"><span class="field__label">${L('Размер области', 'Domain size')}${RESTART}</span><span class="select"><select id="domain"><option value="standard">${L('Стандарт — 48 × 36 км', 'Standard — 48 × 36 km')}</option><option value="large">${L('Большая — 96 × 72 км (в ~4 раза медленнее)', 'Large — 96 × 72 km (~4 times slower)')}</option><option value="custom">${L('Своя…', 'Custom…')}</option><option value="meso">${L('Мезомасштаб — шаг 2 км, до 288 × 216 км', 'Mesoscale — 2 km spacing, up to 288 × 216 km')}</option></select></span></div>
@@ -230,6 +230,7 @@ app.innerHTML = `<div class="app">
           <div class="field" title="${L('Сколько ядер процессора считают физику. «Авто» — в начале прогона модель сама пробует несколько чисел и оставляет быстрейшее, браузер его запоминает. Своё число — без пробы; больше ядер не всегда быстрее (память, энергоэффективные ядра), а одно ядро всегда остаётся странице.', 'How many processor cores compute the physics. “Auto” — at the start of a run the model tries a few counts and keeps the fastest, remembered by the browser. A number of your own — no trial; more cores are not always faster (memory, efficiency cores), and one core is always left for the page.')}"><span class="field__label">${L('Потоки расчёта', 'Computing threads')}</span><span class="select"><select id="threadChoice"><option value="auto">${L('Авто (проба)', 'Auto (trial)')}</option>${Array.from({ length: maxThreads() }, (_, k) => `<option value="${k + 1}">${k + 1}</option>`).join('')}</select></span></div>
           <div class="field" title="${L('Оседание, перенос, давление, плавучесть и турбулентность — на видеокарте (WebGPU), микрофизика и молнии — на процессоре. «Авто» — в начале прогона модель делает по 55 шагов с видеокартой и без неё и оставляет более быстрый путь (видеокарту — если она быстрее хотя бы на 5 %); браузер запоминает выбор для этой области. «Вкл.» — видеокарта всегда, где браузер даёт WebGPU. Без WebGPU, при ошибке или на «Выкл.» всё считается на процессоре. Результат тот же до точности float32 (сверка — tests/bench/gpucheck).', 'Sedimentation, transport, pressure, buoyancy and turbulence on the graphics card (WebGPU), microphysics and lightning on the processor. “Auto” — at the start of a run the model takes 55 steps with the graphics card and 55 without and keeps the faster way (the card if it is at least 5 % faster); the browser remembers the choice for this domain. “On” — the card always, where the browser offers WebGPU. Without WebGPU, after an error or with “Off” the processor computes everything. The result is the same to float32 precision (checked in tests/bench/gpucheck).')}"><span class="field__label">${L('Видеокарта', 'Graphics card')}</span><span class="select"><select id="gpuChoice"><option value="auto">${L('Авто (проба)', 'Auto (trial)')}</option><option value="on">${L('Вкл.', 'On')}</option><option value="off">${L('Выкл.', 'Off')}</option></select></span></div>
           <div class="t-caption" id="gpuNote"></div>
+          ${navigator.userAgent.includes('Windows') ? `<details><summary class="t-caption">${L('Как выбрать дискретную GPU в Windows', 'Choose the discrete GPU in Windows')}</summary><p class="t-caption">${L('Параметры → Система → Дисплей → Графика. Выберите свой браузер и задайте «Высокая производительность», затем полностью перезапустите браузер.', 'Settings → System → Display → Graphics. Choose your browser and set it to “High performance”, then restart the browser completely.')}</p></details>` : ''}
           ${slider('speed',L('Ускорение времени', 'Time acceleration'),1,120,1,8,'×')}
           <div class="t-caption" id="speedReal"></div>
           <div class="notice notice--warn" id="speedWarn" hidden><span class="notice__text"></span></div>`, { count: 5 })}
@@ -617,7 +618,7 @@ regime.onApply = c => { Object.assign(config, c); syncControls(); markPreset(nul
 document.querySelector('#skewOpen')!.addEventListener('click', () => skewt.toggle())
 let running = true
 let last = performance.now(), frameCount = 0
-const recreate = (seed?: number) => { if (FINE_GRID) config.spacing = config.domain === 'meso' ? undefined : FINE_GRID; endReplay(); useSeed(seed ?? compare.seed ?? nextSeed()); const level = sim.level; sim.dispose(); sim = Object.assign(new Atmosphere(canvas, config), view); useQuality(level); if (groundToggle.getAttribute('aria-pressed') === 'true') sim.standSuggested(OBSERVER_BACK); radar.attach(sim.model, sim.storm.rightMover); skewt.attach(sim.model); sim.placeStations(stationGrounds); selectCell(null); showDomain() }
+const recreate = (seed?: number) => { if (FINE_GRID) config.spacing = config.domain === 'meso' ? undefined : FINE_GRID; endReplay(); useSeed(seed ?? compare.seed ?? nextSeed()); const level = sim.level; sim.dispose(); sim = Object.assign(new Atmosphere(canvas, config), view); useQuality(level); if (groundToggle.getAttribute('aria-pressed') === 'true') sim.standSuggested(OBSERVER_BACK); radar.attach(sim.model, sim.storm.rightMover); skewt.attach(sim.model); sim.placeStations(stationGrounds); selectCell(null); showFrameControls(); showDomain() }
 skewt.onApply = sounding => {
   config.sounding = sounding; config.profile = undefined; config.weismanKlemp = undefined
   baseScenario = null; built = null; soundingBase = { ...config }
@@ -645,35 +646,47 @@ transportSelect.addEventListener('change', () => { config.transport = transportS
 const frameMode = document.querySelector<HTMLSelectElement>('#frameMode')!, domainSelect = document.querySelector<HTMLSelectElement>('#domain')!
 const frameManual = document.querySelector<HTMLFormElement>('#frameManual')!, frameTerrain = document.querySelector<HTMLElement>('#frameTerrain')!
 const frameEast = document.querySelector<HTMLInputElement>('#frameEast')!, frameNorth = document.querySelector<HTMLInputElement>('#frameNorth')!
+const frameApply = frameManual.querySelector<HTMLButtonElement>('button')!
 
 function showFrameControls() {
   frameTerrain.hidden = !config.terrain
-  frameMode.disabled = !!config.terrain
+  frameMode.disabled = frameApply.disabled = !!config.terrain || sim.replaying || sim.changingFrame
   frameMode.value = config.terrain || config.followStorm === false ? 'fixed' : config.frameMotion ? 'manual' : 'auto'
   frameManual.hidden = frameMode.value !== 'manual'
   const [u, v] = config.frameMotion ?? [0, 0]
   frameEast.value = String(u); frameNorth.value = String(v)
 }
 
-frameMode.addEventListener('change', () => {
-  if (config.terrain) return
-  config.followStorm = frameMode.value !== 'fixed'
-  if (frameMode.value === 'auto') config.frameMotion = null
-  if (frameMode.value === 'manual' && !config.frameMotion) {
-    const [u, v] = sim.model.frame
-    config.frameMotion = [Number(u.toFixed(1)), Number(v.toFixed(1))]
-  }
+async function applyFrameMotion(followStorm: boolean, motion: SimConfig['frameMotion']) {
+  const run = sim, pending = run.setFrameMotion(followStorm, motion)
+  frameMode.disabled = frameApply.disabled = true
+  const accepted = await pending
   showFrameControls()
-  recreate()
+  if (run !== sim || accepted === undefined) return
+  if (accepted) showDomain()
+  else note(run.recording
+    ? L('Измените движение области после записи видео.', 'Change domain motion after recording the video.')
+    : L('Скорость области не применена: ветер относительно сетки выйдет за предел ±120 м/с.', 'Domain motion was rejected: wind relative to the grid would exceed ±120 m/s.'))
+}
+
+frameMode.addEventListener('change', () => {
+  if (config.terrain || sim.replaying || sim.changingFrame) return
+  const mode = frameMode.value
+  let motion = config.frameMotion
+  if (mode === 'auto') motion = null
+  if (mode === 'manual' && !motion) {
+    const [u, v] = sim.model.frame
+    motion = [u, v]
+  }
+  void applyFrameMotion(mode !== 'fixed', motion)
 })
 
 frameManual.addEventListener('submit', event => {
   event.preventDefault()
-  if (frameManual.hidden || config.terrain || !frameManual.reportValidity()) return
+  if (frameManual.hidden || config.terrain || sim.replaying || sim.changingFrame || !frameManual.reportValidity()) return
   const pair = [frameEast.valueAsNumber, frameNorth.valueAsNumber] as const
   if (config.frameMotion?.every((value, i) => value === pair[i])) return
-  config.frameMotion = pair
-  recreate()
+  void applyFrameMotion(true, pair)
 })
 // How the storm starts (roadmap E10): the nudging for any scenario, and the single-storm mode.
 const nudgeCheck = document.querySelector<HTMLInputElement>('#startNudge')!, singleCheck = document.querySelector<HTMLInputElement>('#singleStorm')!
@@ -1029,7 +1042,7 @@ const listRewind = () => {
 rewindSelect.addEventListener('change', () => {
   const time = Number(rewindSelect.value)
   if (rewindSelect.value === '') return
-  sim.rewind(time); timeline.truncate(time); echoMaps.truncate(time); rewindSelect.value = ''; running = true; updatePause()
+  sim.rewind(time); showFrameControls(); timeline.truncate(time); echoMaps.truncate(time); rewindSelect.value = ''; running = true; updatePause()
   note(L(`Расчёт вернулся к ${Math.floor(time / 60)}-й минуте`, `The run went back to minute ${Math.floor(time / 60)}`))
 })
 /** The settings of a saved run or of a precise run's frames: everything else back to the defaults, the left column shown. */
@@ -1098,6 +1111,7 @@ async function playFrames(file: Blob) {
     timeline.points.length = 0; echoMaps.maps.length = 0
     running = false; updatePause()
     await sim.startReplay(file)
+    showFrameControls()
     const frames = sim.replayFrames
     replayRange.max = String(frames.length - 1); replayBar.hidden = false; replayShow(0); replayToggle(false)
     note(L(`Точный прогон · ${frames.length} кадров до ${Math.round(frames[frames.length - 1].time / 60)}-й минуты, сетка ${sim.model.grid.nx} × ${sim.model.grid.ny}`, `Precise run · ${frames.length} frames to minute ${Math.round(frames[frames.length - 1].time / 60)}, grid ${sim.model.grid.nx} × ${sim.model.grid.ny}`), true)
@@ -1748,7 +1762,7 @@ let shownTuning:{threads:number;ms:number}[]|null=null;let shownGpu='';
 function showGpu(state: string, ms: { step: number; gpu: number }) {
   const mark = document.querySelector<HTMLElement>('#gpuMark')
   if (!mark) return
-  const on = !['off', 'starting', 'unavailable', 'cpu-transport', 'cpu-faster'].includes(state) && !state.startsWith('error'), error = state.startsWith('error')
+  const on = !['off', 'starting', 'unavailable', 'cpu-transport', 'cpu-fallback', 'cpu-faster'].includes(state) && !state.startsWith('error'), error = state.startsWith('error')
   mark.hidden = !on && !error
   mark.textContent = on ? ' · GPU' : ' · GPU ✕'
   const time = ms.step ? L(` Шаг модели ${ms.step.toFixed(0)} мс, из них видеокарта ${ms.gpu.toFixed(0)} мс.`, ` A model step ${ms.step.toFixed(0)} ms, the graphics card ${ms.gpu.toFixed(0)} ms of it.`) : ''
@@ -1756,11 +1770,17 @@ function showGpu(state: string, ms: { step: number; gpu: number }) {
   mark.dataset.stepMs = ms.step.toFixed(1); mark.dataset.gpuMs = ms.gpu.toFixed(1)
   // The settings' note: the trial's result, or why the card is not used.
   const t = sim.gpuTrial, note = document.querySelector<HTMLElement>('#gpuNote')
-  if (note) note.textContent = t ? L(`Проба: шаг с видеокартой ${t.gpuMs.toFixed(0)} мс, без неё ${t.cpuMs.toFixed(0)} мс — ${t.choice === 'gpu' ? 'считает видеокарта' : 'считает процессор'}`, `Trial: a step with the card ${t.gpuMs.toFixed(0)} ms, without it ${t.cpuMs.toFixed(0)} ms — ${t.choice === 'gpu' ? 'the card computes' : 'the processor computes'}`)
+  if (note) {
+    const status = error ? L('Ошибка WebGPU, расчёт на процессоре.', 'WebGPU error, computing on the CPU.')
+    : t ? L(`Проба: шаг с видеокартой ${t.gpuMs.toFixed(0)} мс, без неё ${t.cpuMs.toFixed(0)} мс — ${t.choice === 'gpu' ? 'считает видеокарта' : 'считает процессор'}`, `Trial: a step with the card ${t.gpuMs.toFixed(0)} ms, without it ${t.cpuMs.toFixed(0)} ms — ${t.choice === 'gpu' ? 'the card computes' : 'the processor computes'}`)
     : state === 'cpu-faster' ? L('Проба для этой области выбрала процессор (он быстрее); «Авто» заново — новая проба', 'The trial for this domain chose the processor (faster); “Auto” again runs a new trial')
     : state === 'unavailable' ? L('Браузер не даёт WebGPU — считает процессор', 'The browser offers no WebGPU — the processor computes')
     : state === 'cpu-transport' ? L('Выбранный перенос считается только на процессоре', 'The chosen transport runs on the processor only')
-    : on ? L(`Считает видеокарта: ${state}`, `The card computes: ${state}`) : ''
+    : state === 'cpu-fallback' ? L('Браузер предоставил программный адаптер — считает процессор', 'The browser offered a software adapter — the processor computes')
+    : state === 'starting' ? L('Запуск WebGPU…', 'Starting WebGPU…')
+    : on ? L('Считает видеокарта', 'The GPU computes') : ''
+    note.textContent = [sim.gpuName, status].filter(Boolean).join(' · ')
+  }
 }
 let shownLive: Live | null = null
 function frame(now:number){

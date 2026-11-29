@@ -41,8 +41,9 @@ export const FRONT_SEARCH = [-20, 30] as const
  */
 export function coldAirDeficit(m: StationSource & { theta: ArrayLike<number> }, f: FrontConfig, time: number, frame: readonly [number, number], edgeX = 0, edgeY = 0) {
   const { nx, ny, layer, dx, dy, width, depth } = m.grid, s = new Float64Array(layer), theta = new Float64Array(layer), ahead: number[] = []
+  const [ox, oy] = m.frameOffset?.(time) ?? [frame[0] * time, frame[1] * time]
   for (let c = 0; c < layer; c++) {
-    s[c] = frontDistance(f, (c % nx) * dx + frame[0] * time, Math.floor(c / nx) * dy + frame[1] * time, time, width, depth)
+    s[c] = frontDistance(f, (c % nx) * dx + ox, Math.floor(c / nx) * dy + oy, time, width, depth)
     theta[c] = m.theta[c + layer]
   }
   const inEdge = (c: number) => { const x = (c % nx + .5) * dx, y = (Math.floor(c / nx) + .5) * dy; return Math.min(x, width - x) < edgeX || Math.min(y, depth - y) < edgeY }

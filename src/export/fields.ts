@@ -8,7 +8,7 @@ import { type NcAttribute, type NcFile, type NcVariable, writeNetCDF } from './n
 
 export interface FieldsMeta { version: string; seed: number; scenario: string; config: SimConfig; link?: string }
 
-type Model = Pick<AtmosphereModel, 'grid' | 'env' | 'frame' | 'time' | 'u' | 'v' | 'w' | 'theta' | 'q' | 'cloud' | 'rain' | 'rainNumber' | 'graupelNumber' | 'graupelVolume' | 'hailNumber' | 'hailVolume' | 'ice' | 'snow' | 'graupel' | 'hail' | 'precipitation' | 'hailSize' | 'uhColumn'>
+type Model = Pick<AtmosphereModel, 'grid' | 'env' | 'frame' | 'frameOffset' | 'time' | 'u' | 'v' | 'w' | 'theta' | 'q' | 'cloud' | 'rain' | 'rainNumber' | 'graupelNumber' | 'graupelVolume' | 'hailNumber' | 'hailVolume' | 'ice' | 'snow' | 'graupel' | 'hail' | 'precipitation' | 'hailSize' | 'uhColumn'>
 
 /** The CF file of the model `m` now. */
 export function modelNetCDF(m: Model, meta: FieldsMeta): Uint8Array<ArrayBuffer> { return writeNetCDF(modelFields(m, meta)) }
@@ -22,7 +22,7 @@ export function modelFields(m: Model, meta: FieldsMeta): NcFile {
   const dbz = new Float32Array(m.theta.length)
   for (let z = 0, i = 0; z < nz; z++) for (let end = i + layer; i < end; i++) dbz[i] = reflectivity(e.rho[z], m.rain[i], m.snow[i], m.graupel[i], m.theta[i] * e.exner[z] - 273.15, m.hail[i], undefined, momentsAt(m, i))
   const mix = (long: string) => ({ units: 'kg kg-1', long_name: long })
-  const offset = [fu * m.time, fv * m.time]
+  const offset = [...m.frameOffset()]
   return {
     dims: { time: 1, z: nz, y: ny, x: nx },
     attrs: {

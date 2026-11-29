@@ -612,9 +612,9 @@ if(abs(uSurface - 2.0) < 0.5){
   private updateFront() {
     const f = this.model.config.frontLine, line = this.frontLine
     if (!f || !line) return
-    const m = this.model, { width: W, depth: D } = m.grid, [nx, ny] = headingVector(f.heading), [fx, fy] = m.frame
+    const m = this.model, { width: W, depth: D } = m.grid, [nx, ny] = headingVector(f.heading), [ox, oy] = m.frameOffset()
     // A point of the line in domain coordinates (m): the ground point moved back by the domain's own motion.
-    const d = (f.start + f.speed * m.time / 1000) * 1000, px = W / 2 + nx * d - fx * m.time, py = D / 2 + ny * d - fy * m.time
+    const d = (f.start + f.speed * m.time / 1000) * 1000, px = W / 2 + nx * d - ox, py = D / 2 + ny * d - oy
     // Clip the line p + t (ny, -nx) to the box [0, W] x [0, D].
     let lo = -Infinity, hi = Infinity
     for (const [p, dir, size] of [[px, ny, W], [py, -nx, D]] as const) {
@@ -910,13 +910,15 @@ if(abs(uSurface - 2.0) < 0.5){
   /** The ground point (m from the ground origin) under normalised screen coordinates, or null off the domain's ground. */
   groundUnder(nx: number, ny: number): GroundPoint | null {
     const p = this.groundHit(nx, ny), m = this.model
-    return p && { x: p.x + m.frame[0] * m.time, y: p.y + m.frame[1] * m.time }
+    const [ox, oy] = m.frameOffset()
+    return p && { x: p.x + ox, y: p.y + oy }
   }
 
   /** World x, z (km) to the ground point under it now (not wrapped into the domain). */
   private worldToGround(wx: number, wz: number): GroundPoint {
     const m = this.model, { width, depth } = m.grid
-    return { x: (wx + width / 2000) * 1000 + m.frame[0] * m.time, y: (depth / 2000 - wz) * 1000 + m.frame[1] * m.time }
+    const [ox, oy] = m.frameOffset()
+    return { x: (wx + width / 2000) * 1000 + ox, y: (depth / 2000 - wz) * 1000 + oy }
   }
 
   /**
@@ -961,7 +963,7 @@ if(abs(uSurface - 2.0) < 0.5){
    * stays there, and the storm moves off as the domain follows it).
    */
   private observerEye() {
-    const m = this.model, o = this.observer!, [x, y, z] = this.toWorld(o.x - m.frame[0] * m.time, o.y - m.frame[1] * m.time, o.eyeHeight)
+    const m = this.model, o = this.observer!, [ox, oy] = m.frameOffset(), [x, y, z] = this.toWorld(o.x - ox, o.y - oy, o.eyeHeight)
     return new THREE.Vector3(x, y, z)
   }
 
