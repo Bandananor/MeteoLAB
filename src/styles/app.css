@@ -85,6 +85,43 @@ html:not(.layout-phone) .m-only { display: none !important; }
 .skew-parcels tr:has([aria-pressed="true"]) td { color: var(--accent); }
 .skew-parcels .skew-parcels__kind { min-height: 32px; height: auto; padding: 5px 9px; font: inherit; }
 @media (pointer: coarse) { .skew-parcels .skew-parcels__kind { min-height: var(--h-touch); } }
+.skewt-app.instrument { grid-template-rows: 48px auto minmax(0, 1fr); }
+.skew-layout { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--surface-1); }
+.skew-layout__options { flex: 0 0 auto; }
+.skew-layout__options small { font-size: .85em; color: var(--accent); }
+.skewt-app.is-reimagined .instrument__body { display: block; overflow: auto; overscroll-behavior: contain; }
+.skew-workbench {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-areas: "skew wind" "editor editor" "diagnostics diagnostics";
+  grid-template-rows: clamp(340px, 63dvh, 800px) auto auto;
+  background: var(--line); gap: 1px;
+}
+.skew-workbench .instrument__screen { grid-area: skew; height: auto; }
+.skew-workbench #skewWindSection { grid-area: wind; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+.skew-workbench .skew-hodograph { min-height: 0; height: 100%; }
+.skew-workbench #skewKinematics { grid-template-columns: 1fr auto; }
+.skew-workbench #skewInitialSection { grid-area: editor; min-width: 0; }
+.skew-workbench .skew-editor { max-width: 600px; }
+.skewt-app:not(.is-editing) .skew-workbench #skewInitialSection { display: none; }
+.skew-workbench__diagnostics { grid-area: diagnostics; display: grid; grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)); gap: 1px; }
+.skew-workbench .psec { min-width: 0; border: 0; background: var(--surface-1); }
+.skew-workbench #skewKindHint { max-width: 48ch; }
+.skew-thetae { display: block; width: 100%; height: 170px; border-radius: var(--r-2); background: var(--instrument-bg); }
+.skewt-app.is-reimagined .instrument__side { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-left: 0; }
+.skewt-app.is-reimagined .instrument__side > details { grid-column: 1 / -1; }
+@media (max-width: 1080px) {
+  .skew-workbench__diagnostics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .skewt-app.is-reimagined .skew-workbench { display: block; }
+  .skewt-app.is-reimagined .skew-workbench .instrument__screen { height: min(calc(100vw - 24px), 62dvh); }
+  .skewt-app.is-reimagined .skew-workbench #skewWindSection { grid-template-rows: auto 260px auto; }
+  .skewt-app.is-reimagined .skew-workbench__diagnostics, .skewt-app.is-reimagined .instrument__side { grid-template-columns: minmax(0, 1fr); }
+}
+.layout-phone .skewt-app.is-reimagined .skew-workbench { display: block; }
+.layout-phone .skewt-app.is-reimagined .skew-workbench .instrument__screen { height: min(calc(100vw - 24px), 62dvh); }
+.layout-phone .skewt-app.is-reimagined .skew-workbench #skewWindSection { grid-template-rows: auto 260px auto; }
+.layout-phone .skewt-app.is-reimagined .skew-workbench__diagnostics, .layout-phone .skewt-app.is-reimagined .instrument__side { grid-template-columns: minmax(0, 1fr); }
 .mda-list { display: flex; flex-direction: column; gap: 8px; }
 .mda--moderate { --c: var(--meso-moderate); --cs: var(--meso-moderate-soft); } /* the design sets it only as .mda's default */
 /* Radar: products in rows of four, small button rows, colour-bar ticks placed by value (the bar is drawn from the

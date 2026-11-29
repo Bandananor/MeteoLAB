@@ -5,6 +5,9 @@ import { MONO } from '../theme'
 import type { SimConfig, SoundingLevel } from '../core'
 import { editTemperature, prepareEditedSounding, sampleInitialSounding, temperatureHandles } from './editor'
 import { paintHodograph, soundingWind } from './hodograph'
+import { installSkewLayout } from './layout'
+import { paintThetaE, THETA_E_MIN_PRESSURE } from './thetae'
+import { thetaE } from '../core/sounding'
 
 /** Pressure range of the diagram, hPa, and the temperature range along its bottom edge, °C. */
 const P_BOTTOM = 1050, P_TOP = 100, T_LEFT = -40, T_RIGHT = 50
@@ -49,11 +52,14 @@ interface TemperatureDraft {
 export class SkewTPanel {
   private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly hodograph: HTMLCanvasElement
+  private readonly thetaCanvas: HTMLCanvasElement
   private model: AtmosphereModel | null = null
   private env: SkewLevel[] = []; private start: SkewLevel[] = []; private live: LiveInfo = { time: 0, quiet: 1, all: false }; private parcels: Partial<Record<ParcelKind, ParcelPath>> = {}; private summary: SkewIndices | null = null; private dcape = 0
   private storm: StormIndices | null = null
   private wind: ReturnType<typeof soundingWind> = []
   private drawnWind: ReturnType<typeof soundingWind> | null = null
+  private thetaProfile: { p: number; t: number }[] = []
+  private drawnTheta: typeof this.thetaProfile | null = null
   private kind: ParcelKind = 'ml'; private probe: Probe = 'inflow'; private cell: ProbeCell | null = null
   private column: SkewLevel[] = []
   /** The live sounding now and the kept ones; the moment shown (-1: now); whether earlier profiles are drawn; their levels by time. */
@@ -88,16 +94,16 @@ export class SkewTPanel {
           </div>
           <button class="btn btn--primary" id="skewApply">${L('Запустить с этим профилем', 'Run with this profile')}</button>
           <button class="btn btn--quiet" id="skewExit">${L('Выйти из редактора', 'Exit editor')}</button>
-        </div>`)
+        </div>`, 'skewInitialSection')
       + section(L('Годограф среды', 'Environment hodograph'), `
         <canvas class="skew-hodograph" id="skewHodograph" data-instrument-companion role="img" aria-label="${L('Ветер на высотах 0–12 км и расчётное движение правой и левой ячеек по Бункерсу', 'Wind at 0–12 km and Bunkers right and left storm motion')}"></canvas>
-        <dl class="kv" id="skewKinematics"></dl>`)
+        <dl class="kv" id="skewKinematics"></dl>`, 'skewWindSection')
       + section(L('Частицы', 'Parcels'), `
         <table class="skew-parcels" id="skewParcels" aria-label="${L('Сравнение частиц', 'Parcel comparison')}">
           <thead><tr><th scope="col">${L('Тип', 'Type')}</th><th scope="col">CAPE<small>${L('Дж/кг', 'J/kg')}</small></th><th scope="col">CIN<small>${L('Дж/кг', 'J/kg')}</small></th>${['LCL', 'LFC', 'EL'].map(label => `<th scope="col">${label}<small>${L('км', 'km')}</small></th>`).join('')}</tr></thead>
           <tbody>${KINDS.map(k => `<tr data-parcel-values="${k}"><th scope="row"><button class="btn skew-parcels__kind" data-kind="${k}" title="${PARCELS[k].hint}">${k.toUpperCase()}</button></th>${'<td>—</td>'.repeat(5)}</tr>`).join('')}</tbody>
-        </table><p class="psec__hint" id="skewKindHint"></p><div id="skewParcel"></div>`)
-      + section(L('Среда', 'Environment'), '<div id="skewEnv"></div>')
+        </table><p class="psec__hint" id="skewKindHint"></p><div id="skewParcel"></div>`, 'skewParcelsSection')
+      + section(L('Среда', 'Environment'), '<div id="skewEnv"></div>', 'skewEnvSection')
       + section(L('Зонд в модели', 'Probe in the model'), `<div class="seg seg--block seg--text seg--instrument">
           <button data-probe="inflow" title="${L(`Колонка модели в ${INFLOW_DISTANCE / 1000} км от ядра против ветра 0–1 км относительно ячейки: воздух, который ячейка сейчас вдыхает`, `A model column ${INFLOW_DISTANCE / 1000} km from the core, upwind in the cell-relative 0–1 km wind: the air the cell is breathing in now`)}">${L('в притоке', 'inflow')}</button>
           <button data-probe="core" title="${L('Колонка модели в центре восходящего ядра ячейки', 'A model column at the centre of the cell’s updraught core')}">${L('в ядре', 'core')}</button>
@@ -125,6 +131,8 @@ export class SkewTPanel {
     })
     this.bindEditor()
     this.mark()
+    installSkewLayout(this.root, () => { this.hover = null; this.draw() })
+    this.thetaCanvas = this.root.querySelector('#skewThetaE')!
   }
 
   /** Binds the diagram to a (new) model, starting from its starting environment. */
@@ -179,6 +187,9 @@ export class SkewTPanel {
     this.dcape = indices.dcape
     this.storm = stormIndices(env, indices)
     this.wind = soundingWind(env, height)
+    this.thetaProfile = this.env.filter(l => l.p >= THETA_E_MIN_PRESSURE)
+      .map(l => ({ p: l.p, t: thetaE(l.t, env.qEnv(l.z * 1000), l.p * 100) }))
+      .filter(l => Number.isFinite(l.t))
     for (const kind of KINDS) {
       const parcel = this.parcels[kind]!
       const cells = this.root.querySelectorAll<HTMLTableCellElement>(`[data-parcel-values="${kind}"] td`)
@@ -190,6 +201,11 @@ export class SkewTPanel {
       [L('SRH (RM) 0–1 км', 'SRH (RM) 0–1 km'), helicity(this.storm.srh01)],
       [L('SRH (RM) 0–3 км', 'SRH (RM) 0–3 km'), helicity(this.storm.srh03)],
       [L('Сдвиг 0–6 км', 'Shear 0–6 km'), `${this.storm.shear06.toFixed(0)} ${L('м/с', 'm/s')}`],
+    ])
+    this.root.querySelector('#skewStormIndices')!.innerHTML = readings([
+      ['SCP', this.storm.scp.toFixed(1)], ['STP', this.storm.stp.toFixed(1)],
+      [L('STP, эффект. слой', 'STP, effective layer'), this.storm.stpEffective.toFixed(1)],
+      ['SHIP', this.storm.ship.toFixed(1)], ['DCP', this.storm.dcp.toFixed(1)],
     ])
   }
 
@@ -400,7 +416,9 @@ export class SkewTPanel {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, w, h); ctx.font = `11px ${MONO}`
     // Square-ish plot (the 45° skew needs equal scales), wind barbs to its right. On a narrow screen (a phone) the plot
     // takes the whole width: no heights next to the isobars and the barbs close to its edge.
-    const narrow = w < 600, probe = !this.draft && this.column.length > 0, reserve = narrow ? (probe ? 80 : 50) : 160, margin = narrow ? 40 : 56
+    const narrow = w < 600, probe = !this.draft && this.column.length > 0, margin = narrow ? 40 : 56
+    const reimagined = this.root.classList.contains('is-reimagined')
+    const reserve = narrow ? (probe ? 80 : 50) : reimagined ? (probe ? 120 : 78) : 160
     const size = Math.max(200, Math.min(h - (narrow ? 40 : 50), w - margin - reserve))
     this.box = { left: margin, right: margin + size, top: 18, bottom: 18 + size }
     const { left, right, top, bottom } = this.box, parcel = this.parcels[this.kind]
@@ -472,9 +490,43 @@ export class SkewTPanel {
     this.barbs(this.env, right + (narrow ? 26 : 34), '#cfe0e5')
     if (probe) this.barbs(this.column.filter((_, k) => k % 3 === 1), right + (narrow ? 58 : 84), '#ffa040')
     ctx.fillStyle = pal.label; ctx.fillText(L('среда', 'env.'), right + (narrow ? 8 : 22), top - 4); if (!this.draft && this.live.time > 0) { ctx.fillStyle = '#b04a3f'; ctx.fillText(L('- - исходная', '- - initial'), left + 6, top + 12) } if (probe) { ctx.fillStyle = '#ffa040'; ctx.fillText(L('зонд', 'probe'), right + (narrow ? 48 : 72), top - 4) }
+    if (reimagined && !narrow) {
+      const windLeft = right + (probe ? 110 : 67)
+      const windRight = Math.min(w - 14, windLeft + 154)
+      if (windRight - windLeft >= 96) this.drawWindSpeed(windLeft, windRight)
+    }
     this.side()
     this.drawHodograph()
+    this.drawThetaE()
     if (!this.draft) { this.cursor(); this.chart() }
+  }
+
+  /** Wind speed next to the barbs on the diagram's own pressure axis. */
+  private drawWindSpeed(left: number, right: number) {
+    const { ctx, box: { top, bottom } } = this
+    const pal = instrumentPalette(this.root)
+    const speed = this.env.map(({ p, u, v }) => ({ p, value: Math.hypot(u, v) }))
+    const step = Math.max(5, Math.ceil(Math.max(...speed.map(q => q.value)) / 15) * 5)
+    const x = (v: number) => left + v / (3 * step) * (right - left)
+    ctx.strokeStyle = pal.grid; ctx.fillStyle = pal.label; ctx.lineWidth = 1
+    ctx.fillText(L('Ветер · м/с', 'Wind · m/s'), left + 4, top - 4)
+    for (const p of ISOBARS) {
+      const y = this.Y(p)
+      ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke()
+    }
+    for (let v = 0; v <= 3 * step; v += step) {
+      const col = x(v)
+      ctx.beginPath(); ctx.moveTo(col, top); ctx.lineTo(col, bottom); ctx.stroke()
+      ctx.fillText(String(v), col - 3, bottom + 13)
+    }
+    ctx.strokeStyle = pal.gridStrong; ctx.strokeRect(left, top, right - left, bottom - top)
+    ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip()
+    ctx.beginPath()
+    speed.forEach(({ p, value }, i) => {
+      if (i === 0) ctx.moveTo(x(value), this.Y(p))
+      else ctx.lineTo(x(value), this.Y(p))
+    })
+    ctx.strokeStyle = '#73bdf2'; ctx.lineWidth = 1.6; ctx.stroke(); ctx.restore()
   }
 
   private drawHodograph() {
@@ -487,6 +539,18 @@ export class SkewTPanel {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     paintHodograph(ctx, width, height, this.wind, this.storm, instrumentPalette(this.root))
     this.drawnWind = this.wind
+  }
+
+  private drawThetaE() {
+    const canvas = this.thetaCanvas, { clientWidth: width, clientHeight: height } = canvas
+    if (width < 80 || height < 80) return
+    const ratio = Math.min(devicePixelRatio, 2), pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio)
+    if (this.drawnTheta === this.thetaProfile && canvas.width === pixelsWide && canvas.height === pixelsHigh) return
+    const ctx = canvas.getContext('2d')!
+    canvas.width = pixelsWide; canvas.height = pixelsHigh
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    paintThetaE(ctx, width, height, this.thetaProfile, instrumentPalette(this.root))
+    this.drawnTheta = this.thetaProfile
   }
 
   /** ML CAPE and CIN of the kept soundings and now, against model time; the moment shown marked. */
@@ -566,6 +630,8 @@ export class SkewTPanel {
     const shownLive = this.shown, live = shownLive.time <= 0 ? L('исходная (расчёт ещё не шёл)', 'initial (the run has not started)') : shownLive.all ? L('вся область: столбцов без облаков и оттока меньше 5 %', 'the whole domain: fewer than 5 % of the columns are free of cloud and outflow') : L(`модель ${shownLive === this.live ? 'сейчас' : 'в выбранный момент'}, ${Math.round(shownLive.quiet * 100)} % области без облаков и оттока`, `the model ${shownLive === this.live ? 'now' : 'at the moment chosen'}, ${Math.round(shownLive.quiet * 100)} % of the domain free of cloud and outflow`)
     if (s && this.storm) (this.root.querySelector('#skewEnv') as HTMLElement).innerHTML = `<span class="t-caption">${this.draft ? L('предпросмотр начальной среды', 'initial environment preview') : live}</span><dl class="kv">${readings([
       [L('влагосодержание', 'precipitable water'), `${s.pw.toFixed(0)} ${L('мм', 'mm')}`], [L('γ 0–3 км', 'γ 0–3 km'), `${s.lapse03.toFixed(1)} ${L('K/км', 'K/km')}`], [L('γ 700–500 гПа', 'γ 700–500 hPa'), `${s.lapse75.toFixed(1)} ${L('K/км', 'K/km')}`],
-      ['0 °C', s.freezing === null ? '—' : `${s.freezing.toFixed(1)} ${L('км', 'km')}`], ['DCAPE', `${this.dcape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['ECAPE (MU)', `${this.storm.ecape.ecape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['SHIP', this.storm.ship.toFixed(1)]])}</dl>`
+      ['0 °C', s.freezing === null ? '—' : `${s.freezing.toFixed(1)} ${L('км', 'km')}`], ['DCAPE', `${this.dcape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`], ['ECAPE (MU)', `${this.storm.ecape.ecape.toFixed(0)} ${L('Дж/кг', 'J/kg')}`],
+      ...(this.root.classList.contains('is-reimagined') ? [] : [['SHIP', this.storm.ship.toFixed(1)] as [string, string]]),
+    ])}</dl>`
   }
 }
