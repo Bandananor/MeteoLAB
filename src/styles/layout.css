@@ -75,9 +75,33 @@
 .instrument__screen { position: relative; min-height: 0; overflow: hidden; background: var(--instrument-bg); }
 .instrument__screen > canvas { position: absolute; inset: 20px; width: calc(100% - 40px); height: calc(100% - 40px); }
 .instrument__side { min-height: 0; overflow: auto; background: var(--surface-1); border-left: 1px solid var(--line); }
+.instrument-print { display: none; }
+@page instrument-portrait { size: A4 portrait; margin: 10mm; }
+@page instrument-landscape { size: A4 landscape; margin: 10mm; }
+@media print {
+  html:has(.instrument-print), body:has(> .instrument-print) {
+    height: auto; min-width: 0; overflow: visible; background: #fff; color-scheme: light;
+  }
+  body:has(> .instrument-print) > :not(.instrument-print) { display: none !important; }
+  .instrument-print {
+    page: instrument-portrait;
+    display: block;
+    color: #151b24;
+    font: 10pt/1.3 system-ui, sans-serif;
+    break-inside: avoid;
+  }
+  .instrument-print--wide { page: instrument-landscape; }
+  .instrument-print h1 { margin: 0 0 2mm; font: 700 16pt/1.2 system-ui, sans-serif; }
+  .instrument-print__fields { display: flex; flex-wrap: wrap; gap: 1mm 5mm; margin: 0 0 3mm; }
+  .instrument-print img { display: block; width: 100%; height: auto; max-height: 240mm; object-fit: contain; }
+  .instrument-print--wide img { max-height: 155mm; }
+  .instrument-print footer { display: flex; justify-content: space-between; gap: 5mm; margin-top: 3mm; }
+  .instrument-print footer a { color: #173d72; text-decoration: underline; }
+}
 @media (max-width: 760px) {
   .instrument { grid-template-rows: 52px minmax(0,1fr); }
   .ibar { gap: 10px; padding-right: 4px; } .ibar__sep { display: none; }
+  .instrument-overlay .ibar .ibar__name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
   .instrument__body { grid-template-columns: 1fr; grid-template-rows: auto; overflow: auto; }
   .instrument__screen { aspect-ratio: 1; } .instrument__screen > canvas { inset: 0; width: 100%; height: 100%; }
   .instrument__side { border-left: 0; overflow: visible; }

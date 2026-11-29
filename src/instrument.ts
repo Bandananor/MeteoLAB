@@ -10,19 +10,29 @@ export function instrumentScreen(host: HTMLElement, kind: string, name: string, 
   const root = document.createElement('div')
   root.className = `instrument instrument-overlay ${kind}`; root.dataset.theme = 'dark'; root.hidden = true
   root.innerHTML = `
-    <header class="ibar"><span class="ibar__name">${name}</span><span class="ibar__sep"></span><span class="ibar__fields">${fields}</span><button class="btn ibar__snap" title="${L('Сохранить экран прибора картинкой PNG', 'Save the instrument’s screen as a PNG image')}">${L('Снимок', 'Snapshot')}</button><button class="btn ibar__close" title="${L('Вернуться к 3D (Esc)', 'Back to 3D (Esc)')}">${L('Закрыть', 'Close')} <span class="kbd">Esc</span></button></header>
+    <header class="ibar"><span class="ibar__name">${name}</span><span class="ibar__sep"></span><span class="ibar__fields">${fields}</span><button class="btn ibar__snap" title="${L('Сохранить экран прибора картинкой PNG', 'Save the instrument’s screen as a PNG image')}">${L('Снимок', 'Snapshot')}</button><button class="btn ibar__print" title="${L('Печать прибора или сохранение в PDF', 'Print the instrument or save as PDF')}" aria-label="${L('Печать прибора или сохранение в PDF', 'Print the instrument or save as PDF')}">PDF</button><button class="btn ibar__close" title="${L('Вернуться к 3D (Esc)', 'Back to 3D (Esc)')}">${L('Закрыть', 'Close')} <span class="kbd">Esc</span></button></header>
     <div class="instrument__body"><div class="instrument__screen"><canvas></canvas>${screen}</div><aside class="instrument__side">${side}</aside></div>`
   host.appendChild(root)
   root.querySelector('.ibar__snap')!.addEventListener('click', () => snapshot(root, kind.replace(/-app$/, '')))
+  root.querySelector('.ibar__print')!.addEventListener('click', () => { void printInstrument(root) })
   return root
 }
 
-/** The instrument's canvas as a PNG, on the screen's background (a canvas may leave it transparent), named by the time. */
-function snapshot(root: HTMLElement, name: string) {
+/** Capture the canvas with its screen background, including any transparent pixels. */
+function instrumentImage(root: HTMLElement) {
   const canvas = root.querySelector<HTMLCanvasElement>('.instrument__screen > canvas')!, out = document.createElement('canvas')
+  if (!canvas.width || !canvas.height) return null
   out.width = canvas.width; out.height = canvas.height
-  const ctx = out.getContext('2d')!
+  const ctx = out.getContext('2d')
+  if (!ctx) return null
   ctx.fillStyle = instrumentPalette(root).bg; ctx.fillRect(0, 0, out.width, out.height); ctx.drawImage(canvas, 0, 0)
+  return out
+}
+
+/** The instrument's canvas as a PNG, named by the time. */
+function snapshot(root: HTMLElement, name: string) {
+  const out = instrumentImage(root)
+  if (!out) return
   out.toBlob(async shot => {
     if (!shot) return
     const blob = await stampPngBlob(shot, mediaStamp(L(`Экран прибора «${name}»`, `The “${name}” instrument’s screen`)))
@@ -30,6 +40,50 @@ function snapshot(root: HTMLElement, name: string) {
     a.href = URL.createObjectURL(blob); a.download = `meteolab-${name}-${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}.png`; a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   }, 'image/png')
+}
+
+/** Prepare a printable copy before the browser switches to its print layout. */
+async function printInstrument(root: HTMLElement) {
+  if (document.querySelector('.instrument-print')) return
+  const canvas = instrumentImage(root)
+  if (!canvas) return
+
+  const page = document.createElement('article')
+  page.className = canvas.width > canvas.height ? 'instrument-print instrument-print--wide' : 'instrument-print'
+  const title = document.createElement('h1')
+  title.textContent = root.querySelector('.ibar__name')!.textContent
+  const fields = document.createElement('p')
+  fields.className = 'instrument-print__fields'
+  for (const field of root.querySelector('.ibar__fields')!.children) {
+    const label = document.createElement('span')
+    label.textContent = field.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+    fields.appendChild(label)
+  }
+
+  const image = new Image()
+  image.alt = title.textContent ?? ''
+  image.src = canvas.toDataURL('image/png')
+  const footer = document.createElement('footer')
+  const stamp = mediaStamp(image.alt)
+  footer.append(stamp.Software)
+  if (stamp.Comment) {
+    const link = document.createElement('a')
+    link.href = stamp.Comment
+    link.textContent = L('Настройки запуска', 'Run settings')
+    footer.appendChild(link)
+  }
+
+  page.append(title, fields, image, footer)
+  document.body.appendChild(page)
+  const remove = () => page.remove()
+  try {
+    await image.decode()
+    window.addEventListener('afterprint', remove, { once: true })
+    window.print()
+  } catch {
+    window.removeEventListener('afterprint', remove)
+    remove()
+  }
 }
 
 /** A section of the side panel. */
