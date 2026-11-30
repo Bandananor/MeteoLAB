@@ -22,5 +22,6 @@ export default defineConfig({
   worker: { format: 'es' },
   // The pages: the home page, the simulator, the guides (the interface, meteorology from zero, first steps, recipes)
   // and the model and release pages — in Russian at the root and in English under en/ (src/i18n.ts).
-  build: { rolldownOptions: { input: Object.fromEntries(['', 'en/'].flatMap(lang => PAGES.map(page => [`${lang}${page || 'index'}`.replace(/\/$/, ''), `${lang}${page}index.html`]))) } },
+  build: { rolldownOptions: { input: { ...Object.fromEntries(['', 'en/'].flatMap(lang => PAGES.map(page =>
+    [`${lang}${page || 'index'}`.replace(/\/$/, ''), `${lang}${page}index.html`]))), viewer: 'viewer/index.html' } } },
 })

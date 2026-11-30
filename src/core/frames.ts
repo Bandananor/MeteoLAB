@@ -10,7 +10,7 @@
 // detail near zero (the smallest step of rain then ~1e-7 kg/kg); the others linearly. Decoded, a frame is a SavedState:
 // applyState puts it into a model like a saved file (to within the bytes' resolution).
 import type { SimConfig } from './config'
-import type { Grid } from './grid'
+import { MAX_NODES, type Grid } from './grid'
 import type { AtmosphereModel } from './model'
 import { STATE_COLUMNS, STATE_FIELDS, type SavedState, type StateHeader } from './state'
 
@@ -18,7 +18,7 @@ import { STATE_COLUMNS, STATE_FIELDS, type SavedState, type StateHeader } from '
 // (state version 5); older files still load.
 const MAGIC = 'MLFR', VERSION = 3
 /** The fields a frames file of this version holds, and the state version its frames decode to. */
-const fieldsOf = (version: number) => version === 1 ? STATE_FIELDS.slice(0, 17) : version === 2 ? STATE_FIELDS.slice(0, 18) : STATE_FIELDS
+export const frameFields = (version: number) => version === 1 ? STATE_FIELDS.slice(0, 17) : version === 2 ? STATE_FIELDS.slice(0, 18) : STATE_FIELDS
 const stateVersion = (version: number) => version === 1 ? 3 : version === 2 ? 4 : 5
 /** Hydrometeors (never negative, mostly zero, spanning decades): stored as square roots. The vapour is linear: nearly
  * uniform on a level, its level's own range keeps it to ~1e-6 kg/kg. */
@@ -31,6 +31,8 @@ export interface FramesHeader { format: 'meteolab-frames'; version: number; conf
 /** The settings a frames file was made with, read from its first bytes (to build the model it plays back in). */
 export async function frameSettings(file: Blob) { return readFramesHeader(new Uint8Array(await file.slice(0, Math.min(file.size, 1 << 20)).arrayBuffer())).header }
 export interface FrameEntry { offset: number; length: number; time: number }
+export type FrameField = (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]
+export type FrameSlice = { field: FrameField; level: number }
 
 type FrameModel = Pick<AtmosphereModel, 'grid' | 'time' | 'rotation' | 'chargeGround' | 'flashCount' | (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]>
 
@@ -88,7 +90,7 @@ export async function encodeFrame(m: FrameModel): Promise<Uint8Array> {
 
 /** A frame's payload (the record without its head) as a saved state of the file's settings. */
 export async function decodeFrame(packed: Uint8Array<ArrayBuffer>, header: FramesHeader): Promise<SavedState> {
-  const { nx, ny, nz } = header, layer = nx * ny, n = layer * nz, payload = await gzip(packed, 'decompress'), fields = fieldsOf(header.version)
+  const { nx, ny, nz } = header, layer = nx * ny, n = layer * nz, payload = await gzip(packed, 'decompress'), fields = frameFields(header.version)
   if (payload.length !== 40 + fields.length * fieldBytes(nz, n) + STATE_COLUMNS.length * layer * 4) throw new Error('a frame does not match the grid')
   const view = new DataView(payload.buffer), [time, persisted, chargeGround, ic, cg] = [0, 1, 2, 3, 4].map(k => view.getFloat64(8 * k, true))
   const data = new Float32Array(fields.length * n + STATE_COLUMNS.length * layer)
@@ -104,6 +106,56 @@ export async function decodeFrame(packed: Uint8Array<ArrayBuffer>, header: Frame
   for (let k = 0; k < STATE_COLUMNS.length; k++) { data.set(new Float32Array(payload.buffer, o, layer), d); o += layer * 4; d += layer }
   const state: StateHeader = { format: 'meteolab-state', version: stateVersion(header.version), config: header.config, time, persisted, nx, ny, nz, chargeGround, flashCount: { ic, cg } }
   return { header: state, data }
+}
+
+/** Read a horizontal slice without retaining the other unpacked fields. */
+export async function decodeFrameSlice(packed: Blob, header: FramesHeader, field: FrameField, level: number): Promise<Float32Array<ArrayBuffer>> {
+  return (await decodeFrameSlices(packed, header, [{ field, level }]))[0]
+}
+
+/** Extract several maps from one compressed record in a single streaming pass. */
+export async function decodeFrameSlices(packed: Blob, header: FramesHeader, slices: readonly FrameSlice[]): Promise<Float32Array<ArrayBuffer>[]> {
+  const { nx, ny, nz } = header, layer = nx * ny, n = layer * nz, fields = frameFields(header.version)
+  if (![nx, ny, nz].every(x => Number.isInteger(x) && x >= 2) || n > MAX_NODES) throw new Error('invalid frame grid')
+  const stride = fieldBytes(nz, n), columns = 40 + fields.length * stride
+  const expected = columns + STATE_COLUMNS.length * layer * 4
+  const maps = slices.map(({ field, level }) => {
+    const fieldIndex = fields.findIndex(key => key === field), columnIndex = STATE_COLUMNS.findIndex(key => key === field)
+    if (columnIndex >= 0) return { data: { offset: columns + 4 * columnIndex * layer, bytes: new Uint8Array(layer * 4) }, params: null, field }
+    if (fieldIndex < 0) throw new Error('field is absent in this frames version')
+    if (!Number.isInteger(level) || level < 0 || level >= nz) throw new Error('invalid level')
+    const base = 40 + fieldIndex * stride
+    return { data: { offset: base + 8 * nz + level * layer, bytes: new Uint8Array(layer) },
+      params: { offset: base + 8 * level, bytes: new Uint8Array(8) }, field }
+  })
+  const segments = maps.flatMap(({ data, params }) => params ? [params, data] : [data])
+  const reader = packed.stream().pipeThrough(new DecompressionStream('gzip')).getReader()
+  let offset = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      const next = offset + value.byteLength
+      if (next > expected) throw new Error('a frame does not match the grid')
+      for (const { offset: start, bytes } of segments) {
+        const a = Math.max(start, offset), b = Math.min(start + bytes.length, next)
+        if (a < b) bytes.set(value.subarray(a - offset, b - offset), a - start)
+      }
+      offset = next
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally { reader.releaseLock() }
+  if (offset !== expected) throw new Error('a frame does not match the grid')
+  return maps.map(({ data, params, field }) => {
+    if (!params) return new Float32Array(data.bytes.buffer)
+    const view = new DataView(params.bytes.buffer), lo = view.getFloat32(0, true), scale = view.getFloat32(4, true), rooted = ROOTED.has(field)
+    return Float32Array.from(data.bytes, byte => {
+      const value = lo + scale * byte
+      return rooted ? value * value : value
+    })
+  })
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AtmosphereModel, applyState, decodeFrame, DT, encodeFrame, frameIndex, framesHeader, readFramesHeader, RECORD_HEAD, STATE_COLUMNS, STATE_FIELDS } from '.'
+import { AtmosphereModel, applyState, decodeFrame, decodeFrameSlice, DT, encodeFrame, frameIndex, framesHeader, readFramesHeader, RECORD_HEAD, STATE_COLUMNS, STATE_FIELDS } from '.'
 import { SUMMER_DAY } from './fixtures'
 
 describe('light frames of a precise run (frames.ts, roadmap C2)', () => {
@@ -28,6 +28,13 @@ describe('light frames of a precise run (frames.ts, roadmap C2)', () => {
     // Weak rain (1e-6 kg/kg) survives beside 5e-3: within 30 %, not rounded to zero.
     expect(copy.rain[0]).toBeGreaterThan(.7e-6); expect(copy.rain[0]).toBeLessThan(1.3e-6)
     for (const key of STATE_COLUMNS) expect(Array.from(copy[key])).toEqual(Array.from(m[key]))
+    const packed = new Blob([record.slice(RECORD_HEAD)]), head = readFramesHeader(framesHeader(m.config, m.grid, 30)).header
+    const z = 7, first = z * layer
+    expect(await decodeFrameSlice(packed, head, 'w', z)).toEqual(copy.w.slice(first, first + layer))
+    expect(await decodeFrameSlice(packed, head, 'rain', z)).toEqual(copy.rain.slice(first, first + layer))
+    expect(await decodeFrameSlice(packed, head, 'precipitation', z)).toEqual(copy.precipitation)
+    await expect(decodeFrameSlice(packed, head, 'w', nz)).rejects.toThrow('invalid level')
+    await expect(decodeFrameSlice(packed.slice(0, -5), head, 'w', z)).rejects.toThrow()
     // Size: a byte a node, then gzip.
     expect(record.length).toBeLessThan(STATE_FIELDS.length * m.grid.n * .6)
   })

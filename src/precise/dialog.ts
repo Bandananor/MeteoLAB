@@ -49,6 +49,7 @@ export interface PreciseHost {
   onRunning: (running: boolean) => void
   /** Plays frames back on the page (as "Play back a precise run…" does with a file). */
   play: (frames: Blob) => Promise<void>
+  view: (frames: Blob, name: string) => void
 }
 
 /** Threads for the run: the page's limit, one without cross-origin isolation (no shared memory). */
@@ -119,6 +120,7 @@ export class PreciseDialog {
         <button type="button" class="btn" id="preciseFrames" hidden title="${L('Кадры прогона (.mlframes): их открывает «Опыт» → «Проиграть точный прогон…»', 'The run’s frames (.mlframes): “Run” → “Play back a precise run…” opens them')}">${L('Кадры', 'Frames')}</button>
         <button type="button" class="btn" id="preciseState" hidden title="${L('Состояние в конце (.meteolab): открыв его, можно считать дальше на этой сетке', 'The state at the end (.meteolab): open it to go on computing on this grid')}">.meteolab</button>
         <button type="button" class="btn btn--primary" id="precisePlay" hidden>${L('Проиграть', 'Play back')}</button>
+        <button type="button" class="btn" id="preciseView" hidden>${L('Открыть в 2D', 'Open in 2D')}</button>
         <button type="button" class="btn btn--primary" id="preciseStart">${L('Запустить', 'Run')}</button>
       </div>
     </form></dialog>`)
@@ -143,6 +145,11 @@ export class PreciseDialog {
     this.$('#preciseStop').addEventListener('click', () => this.send({ type: 'stop' }))
     this.$('#preciseClose').addEventListener('click', () => this.dialog.close())
     this.$('#precisePlay').addEventListener('click', () => { if (this.result) void this.playBack(this.result.frames) })
+    this.$('#preciseView').addEventListener('click', () => {
+      if (!this.result) return
+      this.dialog.close()
+      this.host.view(this.result.frames, `${this.result.name}.mlframes`)
+    })
     this.$('#preciseLast').addEventListener('click', async () => { const f = await storedFrames(); if (f) void this.playBack(f) })
     this.$('#preciseFrames').addEventListener('click', () => { if (this.result) saveBlob(`${this.result.name}.mlframes`, this.result.frames) })
     this.$('#preciseState').addEventListener('click', () => { if (this.result) saveBlob(`${this.result.name}.meteolab`, new Blob([this.result.state])) })
@@ -206,7 +213,7 @@ export class PreciseDialog {
     this.$('#preciseStart').hidden = busy || done
     this.$<HTMLButtonElement>('#preciseStart').disabled = blocked
     this.$('#precisePause').hidden = this.$('#preciseStop').hidden = !busy
-    this.$('#precisePlay').hidden = this.$('#preciseFrames').hidden = this.$('#preciseState').hidden = !done
+    this.$('#precisePlay').hidden = this.$('#preciseView').hidden = this.$('#preciseFrames').hidden = this.$('#preciseState').hidden = !done
     if (busy || done) this.$('#preciseLast').hidden = true
     this.$('#preciseClose').textContent = busy ? L('Свернуть', 'Hide') : L('Закрыть', 'Close')
   }
