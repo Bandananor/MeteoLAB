@@ -37,6 +37,7 @@ let current = 1, ceiling = 1
  */
 let gpuMode: GpuMode = 'auto', gpu: GpuDynamics | null = null, gpuState = 'off'
 let gpuRequest = 0, gpuName = '', gpuAdapterKey = '', cachedGpu: GpuCached | undefined
+let openingGpu = Promise.resolve()
 /** What the GPU trial chose for this grid ('auto'), null until it has. */
 let gpuChoice: 'gpu' | 'cpu' | null = null
 /** The GPU trial running: the half it is in, its steps and their time, the GPU half's mean step. */
@@ -64,6 +65,7 @@ function startGpu() {
   if (!navigator.gpu) { reportGpu('unavailable', ''); endGpuTrial(); return }
   reportGpu('starting', '')
   const open = async () => {
+    if (id !== gpuRequest) return
     const adapter = await requestPerformanceAdapter()
     if (id !== gpuRequest) return
     if (!adapter || adapter.info?.isFallbackAdapter) { reportGpu(adapter ? 'cpu-fallback' : 'unavailable'); endGpuTrial(); return }
@@ -83,7 +85,10 @@ function startGpu() {
     if (id !== gpuRequest) { next.destroy(); return }
     gpu = next; reportGpu(next.adapter)
   }
-  void open().catch(e => { if (id === gpuRequest) { reportGpu(`error: ${String((e as Error)?.message ?? e)}`); endGpuTrial() } })
+  // Let a superseded request release its device before opening the next one.
+  openingGpu = openingGpu.then(open).catch(e => {
+    if (id === gpuRequest) { reportGpu(`error: ${String((e as Error)?.message ?? e)}`); endGpuTrial() }
+  })
 }
 
 function reportGpu(state: string, name = gpuName) {

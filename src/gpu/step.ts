@@ -5,6 +5,11 @@
 import type { AtmosphereModel } from '../core/model'
 import type { GpuDynamics } from './dynamics'
 
+function finite(values: Float32Array) {
+  for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false
+  return true
+}
+
 /**
  * One step by dt (the caller advances model.time). Returns the time spent waiting for the GPU (ms) and, if the GPU
  * failed, why: the step is then finished on the CPU, and the caller should stop using this GpuDynamics.
@@ -15,6 +20,9 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   let t0 = performance.now(), waitMs = 0
   const first = await g.step(fields, env, dt, false, falls).catch((e: unknown) => { g.errors.push(String(e)); return null })
   waitMs += performance.now() - t0
+  if (first && !g.errors.length && (!first.fields.every(finite) || !first.ground.every(finite))) {
+    g.errors.push('non-finite GPU transport result')
+  }
   if (!first || g.errors.length) {
     m.sedimentStep(dt); m.dynamics(dt); m.endStep(dt)
     return { waitMs, failed: g.errors[0] ?? 'no result' }
@@ -25,6 +33,9 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   t0 = performance.now()
   const second = await g.mix(fields, m.mixingInputs(dt), dt).catch((e: unknown) => { g.errors.push(String(e)); return null })
   waitMs += performance.now() - t0
+  if (second && !g.errors.length && (!second.fields.every(finite) || !finite(second.pressure))) {
+    g.errors.push('non-finite GPU mixing result')
+  }
   if (!second || g.errors.length) { m.finishStep(dt); return { waitMs, failed: g.errors[0] ?? 'no result' } }
   m.endGpuStep(dt, second.fields, second.pressure)
   return { waitMs, failed: null }

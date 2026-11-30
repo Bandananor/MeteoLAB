@@ -279,12 +279,18 @@ export class GpuDynamics {
 
   static async fromAdapter(grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, adapter: GPUAdapter) {
     const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize } })
-    return new GpuDynamics(device, grid, env, adapterDetails(adapter).name)
+    try {
+      return new GpuDynamics(device, grid, env, adapterDetails(adapter).name)
+    } catch (error) {
+      device.destroy()
+      throw error
+    }
   }
 
   private constructor(device: GPUDevice, grid: Grid, env: { rho: ArrayLike<number>; theta: ArrayLike<number>; exner: ArrayLike<number> }, adapter: string) {
     this.device = device; this.grid = grid; this.env = env; this.adapter = adapter
     device.addEventListener('uncapturederror', e => this.errors.push((e as GPUUncapturedErrorEvent).error.message))
+    void device.lost.then(info => { if (info.reason !== 'destroyed') this.errors.push(info.message || 'GPU device lost') })
     const { n, nz, layer } = grid, S = STORAGE | COPY_DST | COPY_SRC, make = (bytes: number) => device.createBuffer({ size: Math.max(16, bytes), usage: S })
     this.elliptic = GpuElliptic.on(device, grid, env.rho)
     this.div = make(4 * n)
