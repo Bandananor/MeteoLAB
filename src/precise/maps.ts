@@ -110,6 +110,35 @@ function chart(canvas: HTMLCanvasElement, data: Float32Array, grid: MapArchive, 
 type Selection = FrameSlice & { spec: Field }
 type Pending = (values: Float32Array[] | null) => void
 
+function composeSheet(sections: HTMLElement[]) {
+  const first = sections[0].querySelector('canvas')!
+  const columns = sections[0].querySelectorAll('canvas').length
+  const padding = 16, gap = 8, heading = 32, caption = 24
+  const rowHeight = heading + caption + first.height + gap
+  const sheet = document.createElement('canvas')
+  sheet.width = 2 * padding + columns * first.width + (columns - 1) * gap
+  sheet.height = 2 * padding + sections.length * rowHeight - gap
+  const ctx = sheet.getContext('2d')!
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, sheet.width, sheet.height)
+  ctx.fillStyle = '#202720'
+  ctx.textBaseline = 'middle'
+  sections.forEach((section, row) => {
+    const y = padding + row * rowHeight
+    ctx.font = '600 18px monospace'
+    ctx.fillText(section.querySelector('h2')!.textContent, padding, y + heading / 2)
+    ctx.font = '600 16px system-ui, sans-serif'
+    ctx.textAlign = 'center'
+    section.querySelectorAll('figure').forEach((figure, column) => {
+      const x = padding + column * (first.width + gap)
+      ctx.fillText(figure.querySelector('figcaption')!.textContent, x + first.width / 2, y + heading + caption / 2, first.width - gap)
+      ctx.drawImage(figure.querySelector('canvas')!, x, y + heading + caption)
+    })
+    ctx.textAlign = 'start'
+  })
+  return sheet
+}
+
 export class PreciseMaps {
   private readonly root: HTMLElement
   private archive: MapArchive | null = null
@@ -117,6 +146,7 @@ export class PreciseMaps {
   private pending: Pending | null = null
   private ticket = 0
   private scales = new Map<string, Limits>()
+  private exporting = false
 
   constructor(root: HTMLElement) {
     this.root = root
@@ -126,7 +156,7 @@ export class PreciseMaps {
         <div class="maps-columns"></div>
         <div class="maps-times"></div>
         <div class="maps-actions"><button data-add>${L('Добавить кадр', 'Add frame')}</button><label><input type="checkbox" data-lock> ${L('Фиксировать шкалы', 'Lock colour scales')}</label>
-        <button data-draw class="map-primary">${L('Построить карты', 'Draw maps')}</button></div>
+        <button data-draw class="map-primary">${L('Построить карты', 'Draw maps')}</button><button data-png disabled>${L('Скачать PNG', 'Download PNG')}</button></div>
       </div>
       <p class="maps-status" role="status">${L('Выберите файл кадров точного прогона.', 'Choose a precise run frame archive.')}</p>
       <p class="maps-probe"></p><div class="maps-sheet"></div>`
@@ -138,6 +168,7 @@ export class PreciseMaps {
     })
     this.el('[data-add]').onclick = () => this.addTime(this.archive!.times.length - 1)
     this.el('[data-draw]').onclick = () => void this.render()
+    this.el('[data-png]').onclick = () => this.exportPng()
     this.el<HTMLInputElement>('[data-lock]').onchange = () => void this.render()
   }
 
@@ -148,6 +179,7 @@ export class PreciseMaps {
     this.worker?.terminate(); this.pending?.(null); this.pending = null; this.archive = null
     this.scales.clear()
     this.el<HTMLButtonElement>('[data-draw]').disabled = false
+    this.el<HTMLButtonElement>('[data-png]').disabled = true
     this.el('.maps-options').hidden = true; this.el('.maps-sheet').replaceChildren(); this.el('.maps-probe').textContent = ''
     this.status(L(`Читаем ${name}…`, `Reading ${name}…`))
     const worker = new Worker(new URL('./maps.worker.ts', import.meta.url), { type: 'module' })
@@ -232,6 +264,25 @@ export class PreciseMaps {
     } finally { if (worker === this.worker) draw.disabled = false }
   }
 
+  private exportPng() {
+    const sections = [...this.root.querySelectorAll<HTMLElement>('.maps-sheet > section')]
+    if (!sections.length || this.exporting) return
+    const sheet = composeSheet(sections)
+    const button = this.el<HTMLButtonElement>('[data-png]')
+    this.exporting = button.disabled = true
+    sheet.toBlob(blob => {
+      this.exporting = false
+      button.disabled = !this.root.querySelector('.maps-sheet > section')
+      if (!blob) {
+        if (sections[0].isConnected) this.status(L('Не удалось сохранить карты в PNG.', 'Could not save the maps as PNG.'))
+        return
+      }
+      const url = URL.createObjectURL(blob), link = document.createElement('a')
+      link.href = url; link.download = 'meteolab-maps.png'; link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }, 'image/png')
+  }
+
   private show(archive: MapArchive, frames: number[], fields: Selection[], rows: Float32Array[][]) {
     const locked = this.el<HTMLInputElement>('[data-lock]').checked, container = this.el('.maps-sheet'), probe = this.el('.maps-probe')
     probe.textContent = ''
@@ -260,5 +311,6 @@ export class PreciseMaps {
     const foot = document.createElement('p'); foot.className = 'maps-note'
     foot.textContent = L('Значения округлены при записи .mlframes. Щелчок или стрелки на карте показывают значение в узле.', 'Values are quantized in .mlframes. Click a map or use the arrow keys to inspect a grid value.')
     container.append(foot)
+    this.el<HTMLButtonElement>('[data-png]').disabled = this.exporting
   }
 }
