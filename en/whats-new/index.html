@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="What’s changing in MeteoLab 3.0. The new Skew-T layout, PDF printing, GPU computing, and live control of domain motion." />
+    <title>What’s new in MeteoLab 3.0</title>
+    <script>try { const t = localStorage.getItem('meteolab-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t } catch {}</script>
+  </head>
+  <body class="site">
+    <header class="site-header"><div class="container site-header__in">
+      <a class="logo" href="../"><span class="logo__mark"></span>MeteoLab</a>
+      <nav class="site-nav" aria-label="Main navigation"><a href="../simulator/">Simulator</a><a href="../guide/">How to use it</a><a href="../about/">About the model</a><a href="../../whats-new/" data-lang-switch hreflang="ru">Русский</a></nav>
+      <div class="seg seg--text" role="group" aria-label="Theme"><button data-theme-set="auto">Auto</button><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button></div>
+      <div class="site-header__menu"><button class="btn btn--quiet btn--icon btn--touch" data-theme-toggle aria-label="Toggle light or dark theme">◐</button><button class="btn btn--quiet btn--icon btn--touch" data-menu-toggle aria-expanded="false" aria-controls="siteMenu" aria-label="Menu">☰</button></div>
+      <nav class="menu menu--touch site-menu" id="siteMenu" aria-label="Main navigation" hidden><a class="menu__item" href="../simulator/">Simulator</a><a class="menu__item" href="../guide/">How to use it</a><a class="menu__item" href="../about/">About the model</a><a class="menu__item" href="../../whats-new/" data-lang-switch hreflang="ru">Русский</a></nav>
+    </div></header>
+    <main class="container"><article class="release">
+      <div class="prose release__intro">
+        <h1>What’s new in MeteoLab 3.0</h1>
+        <p class="lead">Soundings and hodographs side by side, GPU computing, and live control of domain motion. Version 3.0 is in development.</p>
+        <a class="btn btn--primary btn--hero" href="../simulator/">Open the simulator</a>
+      </div>
+      <figure class="release__preview">
+        <a href="../../releases/skewt-reimagined-en.webp"><img src="../../releases/skewt-reimagined-en.webp" width="1440" height="900" alt="Skew-T temperature and dew point traces on the left, the hodograph on the right, and diagnostic tables below" /></a>
+        <figcaption>Skew‑T Reimagined. Select the image to open it at full size.</figcaption>
+      </figure>
+      <div class="prose release__features">
+        <h2 id="skew-t">Soundings and PDF printing</h2>
+        <p>In Skew‑T, switch from Legacy to the experimental Reimagined layout to see the sounding, hodograph, θe profile, and storm indices together. Edit mode lets you adjust temperature and dew point at individual levels.</p>
+        <p>The print button in Reimagined prepares a landscape A4 sheet. The charts and numerical diagnostics carry over when printing from a phone. Choose “Save as PDF” in your browser’s print dialog.</p>
+        <h2 id="graphics-card">GPU computing</h2>
+        <p>With WebGPU, the graphics card can compute transport, pressure, and several other operations. In Auto mode, the simulator times the CPU and GPU and remembers the result for that domain and graphics adapter. Settings show the name of the adapter when the browser supplies it.</p>
+        <h2 id="domain-motion">Live control of domain motion</h2>
+        <p>Set the east–west and north–south speeds independently or switch to automatic motion. The setting takes effect between simulation steps, including while paused, and preserves the current storm state.</p>
+        <h2 id="mobile">Readouts on phones</h2>
+        <p>On narrow screens, the time, updraught, rain rate, and UH are arranged in two rows. Longer labels wrap within their cards.</p>
+      </div>
+    </article></main>
+    <footer class="site-footer"><div class="container site-footer__in"><div><a class="logo" href="../"><span class="logo__mark"></span>MeteoLab</a><p>A numerical atmosphere laboratory based on the StormLab model.</p></div><nav aria-label="Links"><a href="../simulator/">Simulator</a><a href="../about/#changelog">Changelog</a><a href="../../whats-new/" data-lang-switch hreflang="ru">Русский</a></nav></div></footer>
+    <script type="module" src="/src/site/site.ts"></script>
+  </body>
+</html>

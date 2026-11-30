@@ -27,3 +27,12 @@
 @media (max-width: 760px) { .channel { flex-direction: column; align-items: stretch; margin: 40px calc(-1 * clamp(20px, 7vw, 100px)) 0; padding: 32px 20px; border-radius: 0; } }
 .site-nav .nav-channel { color: var(--accent); }
 .footer-channel a { color: var(--accent); font-weight: var(--fw-medium); }
+
+.release { max-width: 1080px; margin-inline: auto; padding-block: clamp(36px, 7vw, 88px); }
+.release__intro { max-width: 680px; }
+.release__intro .btn { align-self: flex-start; }
+.release__preview { margin: 32px 0 0; }
+.release__preview img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-2); }
+.release__preview figcaption { margin-top: 8px; font-size: var(--fs-body-s); color: var(--text-2); }
+.release__features { margin-top: clamp(24px, 5vw, 50px); }
+.release__features h2 { scroll-margin-top: 16px; }

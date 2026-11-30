@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Что меняется в MeteoLab 3.0. Новый вид Skew-T, печать в PDF, расчёт на видеокарте и управление движением области." />
+    <title>Что нового в MeteoLab 3.0</title>
+    <script>try { const t = localStorage.getItem('meteolab-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t } catch {}</script>
+  </head>
+  <body class="site">
+    <header class="site-header"><div class="container site-header__in">
+      <a class="logo" href="../"><span class="logo__mark"></span>MeteoLab</a>
+      <nav class="site-nav" aria-label="Основная навигация"><a href="../simulator/">Симулятор</a><a href="../guide/">Как пользоваться</a><a href="../about/">О модели</a><a href="../en/whats-new/" data-lang-switch hreflang="en">English</a></nav>
+      <div class="seg seg--text" role="group" aria-label="Тема"><button data-theme-set="auto">Авто</button><button data-theme-set="light">Светлая</button><button data-theme-set="dark">Тёмная</button></div>
+      <div class="site-header__menu"><button class="btn btn--quiet btn--icon btn--touch" data-theme-toggle aria-label="Светлая или тёмная тема">◐</button><button class="btn btn--quiet btn--icon btn--touch" data-menu-toggle aria-expanded="false" aria-controls="siteMenu" aria-label="Меню">☰</button></div>
+      <nav class="menu menu--touch site-menu" id="siteMenu" aria-label="Основная навигация" hidden><a class="menu__item" href="../simulator/">Симулятор</a><a class="menu__item" href="../guide/">Как пользоваться</a><a class="menu__item" href="../about/">О модели</a><a class="menu__item" href="../en/whats-new/" data-lang-switch hreflang="en">English</a></nav>
+    </div></header>
+    <main class="container"><article class="release">
+      <div class="prose release__intro">
+        <h1>Что нового в MeteoLab 3.0</h1>
+        <p class="lead">Зондирование и годограф на одном экране, расчёт на видеокарте и управление движением области на ходу. Версия 3.0 в разработке.</p>
+        <a class="btn btn--primary btn--hero" href="../simulator/">Открыть симулятор</a>
+      </div>
+      <figure class="release__preview">
+        <a href="../releases/skewt-reimagined-ru.webp"><img src="../releases/skewt-reimagined-ru.webp" width="1440" height="900" alt="Skew-T с профилями температуры и влажности слева, годографом справа и таблицами параметров внизу" /></a>
+        <figcaption>Skew‑T Reimagined. Нажмите на изображение, чтобы открыть его в полном размере.</figcaption>
+      </figure>
+      <div class="prose release__features">
+        <h2 id="skew-t">Зондирование и печать в PDF</h2>
+        <p>В Skew‑T можно переключиться с Legacy на экспериментальный вид Reimagined. Диаграмма, годограф, профиль θe и параметры грозы собраны вместе. В режиме правки температуру и точку росы можно менять на отдельных уровнях.</p>
+        <p>Кнопка печати в Reimagined готовит лист A4 в альбомной ориентации. Диаграммы и численные показатели сохраняются и при печати с телефона. Чтобы получить PDF, выберите «Сохранить как PDF» в меню печати браузера.</p>
+        <h2 id="graphics-card">Расчёт на видеокарте</h2>
+        <p>Через WebGPU видеокарта может считать перенос, давление и часть других операций. При выборе «Авто» симулятор замеряет скорость расчёта на CPU и GPU и запоминает результат для этой области и графического адаптера. Название адаптера отображается в настройках, если его предоставляет браузер.</p>
+        <h2 id="domain-motion">Управление движением области на ходу</h2>
+        <p>Можно задать скорость области отдельно по направлениям запад–восток и юг–север или переключиться на автоматическое движение. Изменения применяются между шагами расчёта, в том числе на паузе, с сохранением текущего состояния грозы.</p>
+        <h2 id="mobile">Показатели на телефоне</h2>
+        <p>На узком экране время, восходящий поток, интенсивность дождя и UH располагаются в два ряда. Длинные подписи помещаются внутри карточек.</p>
+      </div>
+    </article></main>
+    <footer class="site-footer"><div class="container site-footer__in"><div><a class="logo" href="../"><span class="logo__mark"></span>MeteoLab</a><p>Численная лаборатория атмосферы на модели грозы StormLab.</p></div><nav aria-label="Ссылки"><a href="../simulator/">Симулятор</a><a href="../about/#changelog">Журнал изменений</a><a href="../en/whats-new/" data-lang-switch hreflang="en">English</a></nav></div></footer>
+    <script type="module" src="/src/site/site.ts"></script>
+  </body>
+</html>

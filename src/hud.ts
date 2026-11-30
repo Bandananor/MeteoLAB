@@ -107,7 +107,7 @@ export class Hud {
   constructor(viewport: HTMLElement, app: HTMLElement, setSpeed: (speed: number) => void) {
     this.setSpeed = setSpeed
     // Over the 3D view: four numbers, the storm mode, and at the first visit the gestures.
-    const overlay = document.createElement('div'); overlay.className = 'm-only'
+    const overlay = document.createElement('div'); overlay.className = 'ov-top m-only'
     overlay.innerHTML = `
       <div class="ov-nums">
         <div class="ov-num"><span class="ov-num__label">T+ · <span data-hud="local">—</span></span><span class="ov-num__value" data-hud="time">0:00</span></div>

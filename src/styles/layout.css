@@ -62,8 +62,9 @@
 .phone__head { flex: none; height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: var(--surface-1); border-bottom: 1px solid var(--line); }
 .phone .logo { font-size: 18px; } .phone .logo__mark { width: 18px; height: 18px; }
 .phone .viewport { flex: 1; }
-.ov-nums { position: absolute; left: 12px; right: 12px; top: 12px; display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; }
-.ov-modeline { position: absolute; left: 12px; top: 92px; }
+.ov-top { position: absolute; inset: 12px 12px auto; display: grid; gap: 10px; pointer-events: none; }
+.ov-nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 440px) { .ov-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ov-bottom { position: absolute; left: 12px; right: 12px; bottom: 12px; }
 .menu-anchor { position: fixed; right: 8px; bottom: calc(var(--bar-h) + 8px); z-index: 22; }
 /* The menu grew past a phone's screen (the ground view, the quality): it scrolls inside, under the top bar. */
