@@ -68,7 +68,12 @@
 <span class="tok-k">for</span> (<span class="tok-k">let</span> s = <span class="tok-n">0</span>; s &lt; <span class="tok-n">3600</span> / DT; s++) { model.step(DT); model.time += DT }  <span class="tok-c">// an hour of the model</span>
 console.log(model.rotation.uh, model.diagnostics().updraft)</code></pre>
 
+        <h3 id="computation">CPU and GPU computing</h3>
+        <p>WebGPU can compute sedimentation, transport, pressure, and part of the dynamics on the graphics card. The CPU handles microphysics and lightning. In Auto (trial) mode, the simulator compares CPU and GPU step times and remembers the choice for the grid and adapter. Settings show the adapter name when the browser provides it. Computation runs on the CPU if WebGPU is unavailable or fails.</p>
+        <p>Terrain runs on the CPU and uses an immersed boundary on the model grid. The representation of steep slopes and near-surface flow depends on the grid spacing.</p>
+
         <h2 id="clouds"><span class="num">2</span>Clouds and precipitation</h2>
+        <p>The one-moment scheme is the default. With accurate transport enabled, you can select an experimental two-moment scheme (2M) that transports mass and particle number for rain, graupel, and hail. Calibration is ongoing, including cold pools and stratiform precipitation in squall lines.</p>
         <p>The microphysics is bulk: each kind of water is described by one quantity — its mass fraction. By default the model computes with ice.</p>
         <ul>
           <li><b>Cloud.</b> Vapour beyond saturation condenses at once, cloud in unsaturated air evaporates; below 0 °C saturation is taken over a mix of water and ice.</li>
@@ -82,6 +87,7 @@ console.log(model.rotation.uh, model.diagnostics().updraft)</code></pre>
         <p>The sun heats only the ground: the insolation depends on the sun’s height from the latitude, the day of the year and the local time. The surface energy balance divides the absorbed heat between heating the air, evaporation and storage in the soil or water; the share of evaporation depends on the surface type and the soil moisture. Grass, dry soil, water and city differ in roughness, albedo and moisture. Clouds do not block the sun, there is no night cooling: a start at dawn is set by the profile — a night inversion at the ground, which the sun then eats.</p>
 
         <h2 id="storm"><span class="num">4</span>How the model recognizes a storm</h2>
+        <p>Open a local NEXRAD Level II volume in the radar panel to compare the shape and intensity of observed echoes with a synthetic scan. The maps share a dBZ scale and map width. Each shows its elevation angle. The observation uses UTC and the model uses elapsed run time. Coordinates are independent, so the comparison is qualitative.</p>
         <ul>
           <li><b>Environment indices</b> — CAPE, CIN, LCL, LFC, EL for the surface-based, mixed-layer and most unstable parcels; DCAPE, SRH, SCP, STP. The parcel rises along the dry and the pseudo-moist adiabat and agrees with MetPy within ~1 % in CAPE.</li>
           <li><b>Updraught rotation, UH</b> — the integral of w·ζ over the 2–5 km layer; from 200 m²/s² the updraught is highlighted as rotating.</li>
@@ -103,10 +109,10 @@ console.log(model.rotation.uh, model.diagnostics().updraft)</code></pre>
 
         <h2 id="limits"><span class="num">6</span>Limitations</h2>
         <div class="table-wrap"><table><thead><tr><th>Limitation</th><th>What it does now</th><th>Plan item</th></tr></thead><tbody>
-          <tr><td>Horizontal spacing ~1.2 km</td><td>entrainment, thin jets and vortices at the ground are not resolved</td><td>level 3: WebGPU, ~500 m spacing</td></tr>
+          <tr><td>Horizontal spacing ~1.2 km</td><td>entrainment, thin jets and vortices at the ground are not resolved</td><td>500 m grid available in beta</td></tr>
           <tr><td>Fields in float32</td><td>very slow heating gets rounded, so the heat from the surface goes only into the lowest 500 m</td><td>level 3: radiation</td></tr>
-          <tr><td>Periodic domain</td><td>neighbouring cells “come in” from the other side; the large domain is ~4 times slower</td><td>level 3: WebGPU</td></tr>
-          <tr><td>Single-parameter hail</td><td>hailstones up to about 2 cm, no large hail (5 cm and more); the hail’s reflectivity is a few dBZ too high</td><td>level 3: two-moment microphysics</td></tr>
+          <tr><td>Periodic domain</td><td>cells and cloud trails can re-enter at the opposite edge</td><td>testing open boundaries</td></tr>
+          <tr><td>Hail in the 1M scheme</td><td>size follows from mass under an assumed distribution. The scheme has limited skill at representing large hail and its reflectivity</td><td>calibration of experimental 2M</td></tr>
           <tr><td>Updraughts in weak shear</td><td>0.5–0.6·√(2·CAPE) in the scenarios, as in nature, but not rechecked at large CAPE</td><td>level 3: ~500 m spacing</td></tr>
           <tr><td>A broad starting thermal (~8 km)</td><td>a dry middle layer hardly weakens the updraught</td><td>level 3: thermal size</td></tr>
           <tr><td>ZDR, ρhv, KDP — from the particles’ mean sizes</td><td>single-moment microphysics: the ZDR arc is hardly visible, in a core of small hail with rain ZDR is ~1.5 instead of ~0, KDP comes from rain only</td><td>two-moment microphysics</td></tr>

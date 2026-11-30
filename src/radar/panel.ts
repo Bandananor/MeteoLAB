@@ -3,6 +3,7 @@ import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_S
 import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
 import { download } from '../share'
 import { MONO } from '../theme'
+import { RadarComparison } from './compare'
 import { cssGradient, extent, KINDS, lookup, lutIndex, type Palette, type PaletteKind, Palettes, parsePal, type RGB, type Stop, ticks, toPal } from './palettes'
 
 type Product = RadarProduct
@@ -183,6 +184,7 @@ export class RadarPanel {
         <div class="radar-buttons"><button class="btn btn--xs" id="paletteEdit" title="${L('Редактор палитры: точки «значение → цвет», плавно или ступенями', 'Palette editor: “value → colour” points, smooth or in steps')}">${L('Изменить', 'Edit')}</button><button class="btn btn--xs" id="paletteImport" title="${L('Файл .pal радарных программ (строки Color: / SolidColor:)', 'A .pal file of radar software (Color: / SolidColor: lines)')}">${L('Импорт .pal', 'Import .pal')}</button><button class="btn btn--xs" id="paletteExport">${L('Экспорт .pal', 'Export .pal')}</button><button class="btn btn--xs" id="paletteDelete" hidden>${DELETE}</button></div>
         <input type="file" id="paletteFile" accept=".pal,.txt,text/plain" hidden>
         <span class="t-caption" id="paletteNote"></span>`)
+      + section(L('Наблюдения', 'Observations'), `<button class="btn btn--block" id="radarCompare">${L('Сравнить с NEXRAD Level II', 'Compare with NEXRAD Level II')}</button>`)
       + section(L('Сетка', 'Grid'), `<span class="label" title="${L('Как на экране настоящего радара: данные лежат по лучам и стробам дальности выбранного радара, поэтому ячейки — секторы, которые расширяются с дальностью', 'As on a real radar’s screen: the data lie along the chosen radar’s beams and range gates, so the cells are sectors that widen with range')}">${L('Пиксели данных', 'Data pixels')}</span>${seg('beam', [['1', L('по лучам радара', 'the radar’s beams')], ['0', L('гладкие', 'smooth')]])}
         <span class="label">${L('Радиалы', 'Radials')}</span>${seg('radials', RADIAL_STEPS.map(s => [String(s), s ? `${s}°` : L('нет', 'none')]))}
         <span class="label">${L('Кольца дальности', 'Range rings')}</span>${seg('rings', RING_STEPS.map(s => [String(s), s ? `${s} ${L('км', 'km')}` : L('нет', 'none')]))}
@@ -213,6 +215,15 @@ export class RadarPanel {
     this.raster = document.createElement('canvas'); this.rasterCtx = this.raster.getContext('2d')!
     this.xsRaster = document.createElement('canvas'); this.xsCtx = this.xsRaster.getContext('2d')!
     const $ = <T extends Element = HTMLElement>(s: string) => this.root.querySelector<T>(s)!
+    const comparison = new RadarComparison(this.root, () => {
+      const ppi = this.ppi
+      if (!ppi) return null
+      ppi.sample()
+      const { width, depth } = ppi.model.grid
+      return { values: ppi.dbz.slice(), columns: ppi.w, rows: ppi.h, width, depth, tilt: ppi.tilt,
+        time: ppi.model.time, radar: RADARS[this.radar].name, palette: this.palettes.chosen('Z') }
+    })
+    $('#radarCompare').addEventListener('click', () => comparison.show())
     $<HTMLInputElement>('#xsShow').addEventListener('change', e => this.showSection((e.target as HTMLInputElement).checked))
     $('#xsDraw').addEventListener('click', () => this.pick(this.picking === 'a' || this.picking === 'b' ? null : 'a'))
     $('#xsRadial').addEventListener('click', () => this.pick(this.picking === 'radial' ? null : 'radial'))
@@ -274,7 +285,7 @@ export class RadarPanel {
     // On a narrow screen a swipe over the canvas scrolls the panel (touch-action: pan-y); a touch on an end of the line,
     // or while picking points, is a drag or a tap instead.
     c.addEventListener('touchstart', e => { const t = e.touches[0]; if (t && (this.picking || this.handleAt(t.clientX, t.clientY))) e.preventDefault() }, { passive: false })
-    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open && !editor.open) this.toggle(false) })
+    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open && !editor.open && !comparison.open) this.toggle(false) })
     addEventListener('resize', () => this.open && this.draw())
     this.showGrid()
     this.showRadar()

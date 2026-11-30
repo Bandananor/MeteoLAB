@@ -70,6 +70,28 @@ html:not(.layout-phone) .m-only { display: none !important; }
 
 /* ---- Instrument screens (instrument.ts): the design's .instrument shell, always dark, over the simulator. ---- */
 .instrument-overlay { position: fixed; inset: 0; z-index: 50; grid-template-columns: minmax(0, 1fr); }
+.radar-compare { width: min(1060px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; }
+.radar-compare__head, .radar-compare__tools { display: flex; align-items: center; gap: 8px 12px; }
+.radar-compare__head { justify-content: space-between; }
+.radar-compare__tools { flex-wrap: wrap; align-items: flex-end; }
+.radar-compare__tools > .field { gap: 4px; }
+.radar-compare__status:empty { display: none; }
+.radar-compare__maps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.radar-compare__maps figure { min-width: 0; margin: 0; display: grid; grid-template-rows: auto 1fr; gap: 6px; }
+.radar-compare__maps figcaption { display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.radar-compare__map { position: relative; align-self: end; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--instrument-bg); }
+.radar-compare__map canvas { display: block; width: 100%; height: auto; }
+.radar-compare__map canvas[data-observed] { cursor: crosshair; }
+.radar-compare__map [data-scale] { position: absolute; bottom: 8px; left: 8px; width: 25%; border-bottom: 1px solid currentColor; font: var(--fs-label) var(--font-mono); pointer-events: none; }
+.radar-compare__legend { padding-inline: 10px; }
+.radar-compare__ticks { position: relative; height: 14px; font-size: var(--fs-label); }
+.radar-compare__ticks span { position: absolute; transform: translateX(-50%); }
+@media (max-width: 650px) {
+  .modal.radar-compare { padding: 12px; }
+  .radar-compare__legend { order: 1; }
+  .radar-compare__maps { order: 2; grid-template-columns: minmax(0, 1fr); }
+  .radar-compare__help { order: 3; }
+}
 .instrument-overlay .ibar { min-width: 0; } .instrument-overlay .ibar__name { flex: none; } .instrument-overlay .ibar__fields { flex: 0 1 auto; }
 .instrument-overlay .instrument__screen > canvas { inset: 0; width: 100%; height: 100%; }
 .radar-app .instrument__screen, .skewt-app .instrument__screen { cursor: crosshair; }
