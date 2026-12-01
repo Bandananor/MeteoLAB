@@ -3,7 +3,7 @@
 import { MIN_SOUNDING_TOP, type SimConfig, type SoundingLevel, SPACING_MIN, PROCESSES } from './core'
 
 /** The settings a link may carry, with what each may be: a number, one of a few words, a flag, a pair of numbers, a sounding or zones. */
-const KINDS: Record<string, 'number' | 'boolean' | 'pair' | 'frame' | 'sounding' | 'zones' | 'front' | 'advection' | 'wk' | 'processes' | readonly string[]> = {
+const KINDS: Record<string, 'number' | 'boolean' | 'pair' | 'frame' | 'sounding' | 'zones' | 'front' | 'advection' | 'wk' | 'processes' | 'moments' | readonly string[]> = {
   surfaceTemp: 'number', lapseLow: 'number', lapseMid: 'number', lapseUpper: 'number', tropopause: 'number', stratoWarming: 'number',
   rhSurface: 'number', rhLow: 'number', rhMid: 'number', rhUpper: 'number',
   wind0: 'number', wind05: 'number', wind1: 'number', wind3: 'number', wind6: 'number', wind10: 'number',
@@ -13,13 +13,14 @@ const KINDS: Record<string, 'number' | 'boolean' | 'pair' | 'frame' | 'sounding'
   speed: 'number', bubble: 'number', bubbleRadius: 'number', city: 'number',
   surfaceType: ['grass', 'dry', 'water', 'urban'], microphysics: ['warm', 'ice'], transport: ['semi-lagrangian', 'weno'],
   profile: ['weisman-klemp'], domain: ['standard', 'large', 'custom', 'meso'], domainSize: 'pair', edges: ['periodic', 'relaxed', 'relaxed-x'], start: ['thermals', 'line', 'nudge', 'line-thermal', 'ellipsoid', 'cold-pool'], nudge: 'number', single: 'boolean', shade: 'boolean', rainN0: 'number',
-  followStorm: 'boolean', lightning: 'boolean', off: 'processes', moments: 'number', frameMotion: 'frame', sounding: 'sounding', zones: 'zones', frontLine: 'front', largeScale: 'advection', weismanKlemp: 'wk',
+  followStorm: 'boolean', lightning: 'boolean', off: 'processes', moments: 'moments', frameMotion: 'frame', sounding: 'sounding', zones: 'zones', frontLine: 'front', largeScale: 'advection', weismanKlemp: 'wk',
 }
 /** Numbers from a link are kept within this magnitude (a slider never goes near it). */
 const LIMIT = 1e5
 
 const fits = (kind: (typeof KINDS)[string], v: unknown) => {
-  if (kind === 'number') return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= LIMIT
+  if (kind === 'moments' && v === 'rain1m-ice2m') return true
+  if (kind === 'number' || kind === 'moments') return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= LIMIT
   if (kind === 'boolean') return typeof v === 'boolean'
   if (kind === 'processes') return Array.isArray(v) && v.length > 0 && v.every(p => (PROCESSES as readonly unknown[]).includes(p)) && new Set(v).size === v.length
   if (kind === 'frame' && v === null) return true

@@ -36,9 +36,10 @@ export interface SimConfig {
   microphysics?: 'warm' | 'ice'
   /**
    * 2: two-moment NSSL microphysics (rain2m.ts, ice2m.ts: mass and number of the drops, graupel and hail, their volume);
+   * 'rain1m-ice2m': experimental CPU mode with one-moment rain and two-moment graupel and hail.
    * absent: one-moment (the default, the author's decision of 22.11.2026). STORMLAB_RAIN2M / STORMLAB_ICE2M still set it in Node.
    */
-  moments?: number
+  moments?: number | 'rain1m-ice2m'
   /** Electrification and lightning (2.3; with the ice microphysics only); default on. */
   lightning?: boolean
   /** Transport scheme; overrides AtmosphereModel.transport (default WENO) when set (the UI switch). */

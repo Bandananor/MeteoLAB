@@ -16,8 +16,9 @@
 // into hail at the tail's share per HAIL_TIME (NSSL takes it per step: 1/dt); the latent heats of the theta changes are
 // the model's constants LF, LS (the temperature-dependent ones stay in the rates), so freezing and melting close.
 import { CP } from './constants'
+import { interceptOf, type RainIntercept } from './microphysics'
 import { LF, LS, N0S, qsatIce, RHO_S, T0 } from './ice'
-import { boundedNumber as boundedDrops, CLOUD_DROPLETS, fallSpeeds as rainSpeeds, meanVolume as rainVolume, RAIN_MIN, RHO_00, RHO_W, XV_MAX as RAIN_XV_MAX } from './rain2m'
+import { boundedNumber as boundedDrops, CLOUD_DROPLETS, exponentialMeanMass, fallSpeeds as rainSpeeds, meanVolume as rainVolume, RAIN_MIN, RHO_00, RHO_W, XV_MAX as RAIN_XV_MAX } from './rain2m'
 
 /** Lanczos approximation of the gamma function (g 7, 9 terms; relative error ~1e-15 for x > 0). */
 export function gammaFn(x: number): number {
@@ -202,17 +203,19 @@ function shedVolume(r: Rimer, melt: boolean) {
  * The two-moment graupel and hail processes at node i over dt. Returns the cooling of theta (K: melting and sublimation,
  * for the cold-pool indicator) and whether graupel and hail are in wet growth (for the charging).
  */
-export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: number, rho: number, dt: number) {
+export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: number, rho: number, dt: number, diagnosedIntercept?: RainIntercept) {
   const tk = f.theta[i] * exner, t = air(tk, p, rho), heat = 1 / (CP * exner)
   let cooling = 0, wetG = false, wetH = false
   if (t.tc < 0) {
     // Rain freezing (Bigg): each drop at a rate B' v (exp(-A' Tc) - 1), so the mass at the mass-weighted mean volume
     // (20 times the mean of an exponential distribution) - into graupel of 900 kg/m3.
-    if (f.rain[i] > RAIN_MIN && f.rainNumber[i] > 0) {
-      const nr = f.rainNumber[i], xv = rainVolume(f.rain[i], nr), k = BIGG_B * (Math.exp(-BIGG_A * t.tc) - 1)
+    const nr = diagnosedIntercept === undefined ? f.rainNumber[i] : oneMomentDropNumber(f.rain[i], rho, diagnosedIntercept)
+    if (f.rain[i] > RAIN_MIN && nr > 0) {
+      const xv = rainVolume(f.rain[i], nr), k = BIGG_B * (Math.exp(-BIGG_A * t.tc) - 1)
       const qf = Math.min(f.rain[i], f.rain[i] * k * 20 * xv * dt), nf = Math.min(nr, nr * k * xv * dt)
       if (qf > 0) {
-        f.rain[i] -= qf; f.rainNumber[i] -= nf
+        f.rain[i] -= qf
+        if (diagnosedIntercept === undefined) f.rainNumber[i] -= nf
         f.graupel[i] += qf; f.graupelNumber[i] += nf; f.graupelVolume[i] += qf / 900
         f.theta[i] += LF * heat * qf
       }
@@ -239,7 +242,7 @@ export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: numb
     // Collection of cloud water (ehw), rain (ehr; hail 1), cloud ice and snow; NSSL's per-step limits.
     let qacw = 0, qacr = 0, cacr = 0, qaci = 0, qacs = 0
     if (f.cloud[i] > 1e-9 && ehw > 0) qacw = Math.min(.5 * f.cloud[i] / dt, .25 * Math.PI * ehw * nm3 * f.cloud[i] * r.vm * sweepFactor(r.shape, DROPLETS, r.dv, dc, 1))
-    const nr = f.rainNumber[i]
+    const nr = diagnosedIntercept === undefined ? f.rainNumber[i] : oneMomentDropNumber(f.rain[i], rho, diagnosedIntercept)
     if (f.rain[i] > RAIN_MIN && nr > 0) {
       const xvr = rainVolume(f.rain[i], nr), dr = Math.cbrt(6 * xvr / Math.PI), vr = rainSpeeds(f.rain[i], nr, rho)[0]
       const vt = Math.sqrt((r.vm - vr) ** 2 + .04 * r.vm * vr), er = graupel ? Math.min(1, Math.exp(-40e-6 / dr) * Math.exp(-40e-6 / r.dv)) : 1
@@ -319,7 +322,8 @@ export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: numb
       }
     }
     qa[i] = Math.max(0, r.q + dq); na[i] = Math.max(0, r.n + dn); va[i] = Math.max(0, r.v + dvol)
-    f.rain[i] += toRain; f.rainNumber[i] = Math.max(0, f.rainNumber[i] + toRainN)
+    f.rain[i] += toRain
+    if (diagnosedIntercept === undefined) f.rainNumber[i] = Math.max(0, f.rainNumber[i] + toRainN)
   }
   if (toHail > 0) { f.hail[i] += toHail; f.hailNumber[i] += toHailN; f.hailVolume[i] += toHailV }
   for (const [c, qa, na, va] of BOUNDED(f)) {
@@ -327,7 +331,12 @@ export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: numb
     const rhoX = densityOf(c, qa[i], va[i]); va[i] = qa[i] / rhoX; na[i] = boundedIceNumber(c, qa[i], na[i], va[i])
   }
   if (f.ice[i] < 0) f.ice[i] = 0; if (f.snow[i] < 0) f.snow[i] = 0; if (f.cloud[i] < 0) f.cloud[i] = 0
-  f.rainNumber[i] = boundedDrops(f.rain[i], f.rainNumber[i], rho)
+  if (diagnosedIntercept === undefined) f.rainNumber[i] = boundedDrops(f.rain[i], f.rainNumber[i], rho)
   return { cooling, wetG, wetH }
 }
 
+
+/** The one-moment spectrum supplies a drop count per kg of air for ice exchanges only. */
+export function oneMomentDropNumber(rain: number, rho: number, intercept: RainIntercept) {
+  return rain > 0 ? rain / exponentialMeanMass(rain, interceptOf(intercept, rain, rho), RHO_W, rho) : 0
+}

@@ -1,10 +1,32 @@
 import { describe, expect, it } from 'vitest'
+import { cleanSettings, decodeSettings, encodeSettings } from '../share'
 import { applyState, AtmosphereModel, createGrid, DEFAULT_GRID, DT, readState, saveState } from '.'
 import { QUIET, run, SUMMER_DAY } from './fixtures'
 
 const smallGrid = () => createGrid({ ...DEFAULT_GRID, nx: 16, ny: 12, width: 16 * 1200, depth: 12 * 1125 })
 
 describe('saved state (.meteolab files)', () => {
+  it('restores the experimental CPU hybrid and continues without a rain number field', () => {
+    const config = { ...SUMMER_DAY, moments: 'rain1m-ice2m' as const }
+    const original = new AtmosphereModel(config, smallGrid())
+    const z = Array.from(original.env.theta).findIndex((theta, i) => theta * original.env.exner[i] < 230)
+    expect(z).toBeGreaterThan(0)
+    original.rain[z * original.grid.layer] = .003
+    run(original, DT)
+    expect(original.graupelNumber.some(n => n > 0)).toBe(true)
+    expect(original.rainNumber.some(n => n !== 0)).toBe(false)
+
+    const state = readState(saveState(original, config))
+    const restored = new AtmosphereModel({ ...SUMMER_DAY, ...cleanSettings(state.header.config) }, smallGrid())
+    applyState(restored, state)
+    expect([restored.rain2m(), restored.ice2m(), restored.gpuDynamics()]).toEqual([false, true, false])
+    expect(decodeSettings(encodeSettings(config, SUMMER_DAY, null), [])?.values.moments).toBe(config.moments)
+    run(original, DT); run(restored, DT)
+    for (const field of ['rain', 'rainNumber', 'graupel', 'graupelNumber', 'graupelVolume'] as const) {
+      expect(restored[field]).toEqual(original[field])
+    }
+  })
+
   it('continues a run exactly where it was saved', () => {
     const config = { ...SUMMER_DAY, seed: 7 }, original = new AtmosphereModel(config, smallGrid())
     run(original, 600)

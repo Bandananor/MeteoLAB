@@ -17,7 +17,7 @@ import { graupelFallSpeed, graupelProcesses, N0G, N0R, RHO_G, RHO_W } from './gr
 import { hailFallSpeed, hailMaxDiameter, hailProcesses, N0H, RHO_H, wetGrowing } from './hail'
 import { CRYSTAL_MASS, fragmentsPerKg, freezeRain, iceProcesses, N0S, RHO_S, saturationAdjustMixed, settleCrystals, snowFallSpeed, snowProcesses, SPLINTERS, splintering } from './ice'
 import { exponentialMeanMass, fallSpeeds, fallSpeedZ, G1, RAIN_MIN, type RainBreakup, rain2mProcesses, rainNumberChange } from './rain2m'
-import { densityOf, GRAUPEL_2M, HAIL_2M, ICE2M_MIN, type IceClass, ice2mProcesses, largestDiameter, momentSpeed, reflectivityFactor, rimerMoments } from './ice2m'
+import { densityOf, GRAUPEL_2M, HAIL_2M, ICE2M_MIN, type IceClass, ice2mProcesses, largestDiameter, momentSpeed, oneMomentDropNumber, reflectivityFactor, rimerMoments } from './ice2m'
 import { fallSpeed, interceptOf, N0_MP, qsatP, type RainIntercept, rainProcesses, saturationAdjust } from './microphysics'
 import { PressureSolver } from './pressure'
 import { dragCoefficient, LONGWAVE_LOSS, surfaceFluxes } from './surface'
@@ -339,6 +339,7 @@ export class AtmosphereModel implements TaskModel {
   constructor(config: SimConfig, grid: Grid = createGrid(domainGrid(config.domain, config.top, config.domainSize, config.spacing)), profile?: EnvironmentProfile, options: ModelOptions = {}) {
     this.config = config; this.grid = grid; this.memory = options.memory ?? PRIVATE_MEMORY
     if (config.moments === 2) { this.rainMoments = 2; this.iceMoments = 2 }
+    else if (config.moments === 'rain1m-ice2m') { this.rainMoments = 1; this.iceMoments = 2 }
     this.rotation.mesoZeta = mesoCoreZeta(grid.dx); this.rotation.uhScale = uhScale(grid.dx)
     if (config.rainN0 !== undefined) this.rainIntercept = clamp(config.rainN0, 100, 20_000) * 1000
     const shared = (name: string, length = grid.n) => this.memory.f32(name, length)
@@ -888,7 +889,7 @@ export class AtmosphereModel implements TaskModel {
   private rainScratch?: { z: Float64Array; vz: Float32Array; carried: Float64Array }
   /**
    * Moments of graupel and hail (Э1 step 2): 1 - Lin's one-moment graupel and hail (the model's for now); 2 - mass, number
-   * and volume after NSSL (ice2m.ts), with two-moment rain only. STORMLAB_ICE2M=1 sets 2.
+   * and volume after NSSL (ice2m.ts). STORMLAB_ICE2M=1 sets 2; one-moment rain requires the explicit hybrid mode.
    */
   iceMoments: 1 | 2 = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env?.STORMLAB_ICE2M === '1' ? 2 : 1
   rainMoments: 1 | 2 = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env?.STORMLAB_RAIN2M === '1' ? 2 : 1
@@ -931,7 +932,7 @@ export class AtmosphereModel implements TaskModel {
   /**
    * Whether the transport is the one GpuDynamics does: flux-form WENO with the pressure and buoyancy in the stages.
    */
-  gpuDynamics() { return this.staged() && processOn(this.config, 'loading') && !this.config.terrain }
+  gpuDynamics() { return this.staged() && processOn(this.config, 'loading') && !this.config.terrain && !(this.ice2m() && !this.rain2m()) }
 
   /** The falling fields with their fall speeds (snow, graupel and hail only with ice microphysics). */
   private falling(): [Float32Array, Float32Array][] {
@@ -958,12 +959,15 @@ export class AtmosphereModel implements TaskModel {
 
   /** The falling fields sedimentStep and the GPU fall one by one: falling() without two-moment rain. */
   private sedimented() {
-    const ice2m = this.ice2m()
-    return this.rain2m() ? this.falling().filter(([f]) => f !== this.rain && !(ice2m && (f === this.graupel || f === this.hail))) : this.falling()
+    const rain2m = this.rain2m(), ice2m = this.ice2m(), fields = this.falling()
+    return rain2m || ice2m ? fields.filter(([f]) => !(rain2m && f === this.rain) && !(ice2m && (f === this.graupel || f === this.hail))) : fields
   }
 
   /** Whether graupel and hail are two-moment (iceMoments 2, with ice microphysics and two-moment rain). */
-  ice2m() { return this.iceMoments === 2 && this.withIce() && this.rain2m() }
+  ice2m() {
+    return this.iceMoments === 2 && this.withIce() && this.scheme() === 'weno' &&
+      (this.rainMoments === 2 || this.config.moments === 'rain1m-ice2m')
+  }
 
   /** The fall of two-moment graupel or hail: as sedimentRain2m, the volume with the mass (ice2m.ts). */
   private sedimentIce2m(dt: number, c: IceClass, q: Float32Array, num: Float32Array, vol: Float32Array, vm: Float32Array, vn: Float32Array) {
@@ -1451,10 +1455,14 @@ export class AtmosphereModel implements TaskModel {
           if (withIce) {
             mark = theta[i]
             let rainMark = rain[i]
-            const frozenDrops = rainNumber[i], graupelMark = graupel[i]
+            const graupelMark = graupel[i]
             freezeRain(theta, rain, graupel, i, exner)
             // Two-moment graupel: the drops frozen at once (below -38 °C) become as many graupel particles of 900 kg/m3.
-            if (ice2m && graupel[i] > graupelMark) { this.graupelNumber[i] += rainMark > 0 ? frozenDrops * (1 - rain[i] / rainMark) : 0; this.graupelVolume[i] += (graupel[i] - graupelMark) / 900 }
+            if (ice2m && graupel[i] > graupelMark) {
+              const frozenDrops = rain2m ? rainNumber[i] : oneMomentDropNumber(rainMark, rhoZ, intercept)
+              this.graupelNumber[i] += rainMark > 0 ? frozenDrops * (1 - rain[i] / rainMark) : 0
+              this.graupelVolume[i] += (graupel[i] - graupelMark) / 900
+            }
             // Two-moment rain: drops leave with the mass the ice takes (mean drop mass kept) and melt in as drops of the
             // melting particles' mean mass (rain2m.ts rainNumberChange).
             if (rain2m) { rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, 0); rainMark = rain[i] }
@@ -1474,7 +1482,7 @@ export class AtmosphereModel implements TaskModel {
             let rainFrozen: number
             if (fields2m) {
               // Two-moment graupel and hail (ice2m.ts): their own rain drops in and out.
-              wet2m = ice2mProcesses(fields2m, i, exner, p, rhoZ, dt); cold[i] += wet2m.cooling
+              wet2m = ice2mProcesses(fields2m, i, exner, p, rhoZ, dt, rain2m ? undefined : intercept); cold[i] += wet2m.cooling
               if (budget) { bGraupel![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
               rainFrozen = theta[i] * exner < 273.15 ? Math.max(0, rainBefore - rain[i]) : 0
             } else {
