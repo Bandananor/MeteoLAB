@@ -11,6 +11,7 @@ const version = (() => { try { return execSync('git describe --tags --always --d
 const isolation = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }
 
 const PAGES = ['', 'simulator/', 'guide/', 'guide/meteo/', 'guide/start/', 'guide/recipes/', 'about/', 'whats-new/']
+const analyticsToken = process.env.CLOUDFLARE_WEB_ANALYTICS_TOKEN?.trim()
 
 export default defineConfig({
   // The site's path: '/' locally, '/MeteoLAB/' on GitHub Pages (BASE_PATH, set by .github/workflows/pages.yml).
@@ -18,6 +19,25 @@ export default defineConfig({
   define: { __MODEL_VERSION__: JSON.stringify(version) },
   server: { headers: isolation },
   preview: { headers: isolation },
+  plugins: [{
+    name: 'cloudflare-web-analytics',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler() {
+        if (!analyticsToken) return
+        if (!/^[A-Za-z0-9_-]+$/.test(analyticsToken)) throw new Error('Invalid Cloudflare Web Analytics site token')
+        return [{
+          tag: 'script', injectTo: 'body',
+          attrs: {
+            type: 'module',
+            src: 'https://static.cloudflareinsights.com/beacon.min.js',
+            'data-cf-beacon': JSON.stringify({ token: analyticsToken, spa: false }),
+          },
+        }]
+      },
+    },
+  }],
   // The physics worker starts the helper workers itself: module workers inside a module worker.
   worker: { format: 'es' },
   // The pages: the home page, the simulator, the guides (the interface, meteorology from zero, first steps, recipes)

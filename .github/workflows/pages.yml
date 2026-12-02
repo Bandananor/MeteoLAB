@@ -26,7 +26,9 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - name: Build for /MeteoLAB/
-        env: { BASE_PATH: /MeteoLAB/ }
+        env:
+          BASE_PATH: /MeteoLAB/
+          CLOUDFLARE_WEB_ANALYTICS_TOKEN: ${{ vars.CLOUDFLARE_WEB_ANALYTICS_TOKEN }}
         run: npm run build
       - uses: actions/upload-pages-artifact@v5
         with: { path: dist }
