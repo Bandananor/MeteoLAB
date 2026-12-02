@@ -23,12 +23,15 @@ button:disabled { opacity: .6; cursor: wait; }
 .maps-times button { padding: 0 5px; }
 .maps-actions .map-primary { margin-inline-start: auto; }
 .maps-status, .maps-probe, .maps-note { color: #465145; font-size: .9rem; }
-.maps-sheet section { margin-block: 14px; padding: 10px; background: #fff; border: 1px solid #c2c7c0; }
-.maps-sheet h2 { font: 600 1rem ui-monospace, monospace; margin: 0 6px 8px; }
+.maps-sheet section, .maps-section section { margin-block: 14px; padding: 10px; background: #fff; border: 1px solid #c2c7c0; }
+.maps-sheet h2, .maps-section h2 { font: 600 1rem ui-monospace, monospace; margin: 0 6px 8px; }
 .maps-plots { display: grid; grid-template-columns: repeat(var(--columns, 1), minmax(0, 1fr)); gap: 2px; }
 figure { margin: 0; min-width: 0; }
 figcaption { font-size: .92rem; text-align: center; margin: 0 4px; }
 canvas { display: block; width: min(100%, 670px); height: auto; margin: 0 auto; cursor: crosshair; }
+.maps-section-button { display: block; margin: 0 auto 8px; }
+.maps-section-button[aria-pressed="true"] { border-color: #405d32; }
+.maps-section canvas { cursor: auto; }
 @media (max-width: 880px) { .maps-columns { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 620px) {
   .maps-header { align-items: flex-start; flex-direction: column; }

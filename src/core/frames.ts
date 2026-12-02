@@ -33,6 +33,7 @@ export async function frameSettings(file: Blob) { return readFramesHeader(new Ui
 export interface FrameEntry { offset: number; length: number; time: number }
 export type FrameField = (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]
 export type FrameSlice = { field: FrameField; level: number }
+export type FramePoint = readonly [number, number]
 
 type FrameModel = Pick<AtmosphereModel, 'grid' | 'time' | 'rotation' | 'chargeGround' | 'flashCount' | (typeof STATE_FIELDS)[number] | (typeof STATE_COLUMNS)[number]>
 
@@ -129,6 +130,71 @@ export async function decodeFrameSlices(packed: Blob, header: FramesHeader, slic
       params: { offset: base + 8 * level, bytes: new Uint8Array(8) }, field }
   })
   const segments = maps.flatMap(({ data, params }) => params ? [params, data] : [data])
+  await readFrameChunks(packed, expected, (value, offset) => {
+    for (const { offset: start, bytes } of segments) copyFrameChunk(value, offset, start, bytes)
+  })
+  return maps.map(({ data, params, field }) => {
+    if (!params) return new Float32Array(data.bytes.buffer)
+    const read = frameLevelReader(params.bytes, 0, ROOTED.has(field))
+    return Float32Array.from(data.bytes, read)
+  })
+}
+
+function copyFrameChunk(chunk: Uint8Array, offset: number, start: number, bytes: Uint8Array) {
+  const a = Math.max(start, offset), b = Math.min(start + bytes.length, offset + chunk.length)
+  if (a < b) bytes.set(chunk.subarray(a - offset, b - offset), a - start)
+}
+
+function frameLevelReader(params: Uint8Array, offset: number, rooted: boolean) {
+  const view = new DataView(params.buffer, params.byteOffset + offset, 8)
+  const lo = view.getFloat32(0, true), scale = view.getFloat32(4, true)
+  return (byte: number) => {
+    const value = lo + scale * byte
+    return rooted ? value * value : value
+  }
+}
+
+/** Interpolate along a line of horizontal grid coordinates, keeping only one unpacked plane at a time. */
+export async function decodeFrameSection(packed: Blob, header: FramesHeader, field: FrameField, a: FramePoint, b: FramePoint) {
+  const { nx, ny, nz } = header, layer = nx * ny, n = layer * nz, fields = frameFields(header.version)
+  const index = fields.findIndex(key => key === field)
+  const inGrid = ([x, y]: FramePoint) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < nx && y >= 0 && y < ny
+  if (![nx, ny, nz].every(x => Number.isInteger(x) && x >= 2) || n > MAX_NODES ||
+      index < 0 || !inGrid(a) || !inGrid(b) || (a[0] === b[0] && a[1] === b[1])) throw new Error('invalid frame section')
+
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  const samples = Math.min(2048, Math.ceil(Math.hypot(dx, dy)) + 1)
+  const points = Array.from({ length: samples }, (_, i) => {
+    const t = i / (samples - 1), x = a[0] + dx * t, y = a[1] + dy * t
+    const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(nx - 1, x0 + 1), y1 = Math.min(ny - 1, y0 + 1)
+    return { p00: y0 * nx + x0, p10: y0 * nx + x1, p01: y1 * nx + x0, p11: y1 * nx + x1, tx: x - x0, ty: y - y0 }
+  })
+  const stride = fieldBytes(nz, n), paramsStart = 40 + index * stride
+  const params = new Uint8Array(8 * nz), plane = new Uint8Array(layer)
+  const dataStart = paramsStart + params.length, dataEnd = dataStart + n
+  const values = new Float32Array(samples * nz)
+  const expected = 40 + stride * fields.length + STATE_COLUMNS.length * layer * 4
+  let z = 0
+  await readFrameChunks(packed, expected, (value, offset) => {
+    copyFrameChunk(value, offset, paramsStart, params)
+    const end = Math.min(dataEnd, offset + value.length)
+    while (dataStart + z * layer < end) {
+      const start = dataStart + z * layer
+      copyFrameChunk(value, offset, start, plane)
+      if (end < start + layer) break
+      const read = frameLevelReader(params, z * 8, ROOTED.has(field))
+      for (const [i, p] of points.entries()) {
+        const lower = read(plane[p.p00]) * (1 - p.tx) + read(plane[p.p10]) * p.tx
+        const upper = read(plane[p.p01]) * (1 - p.tx) + read(plane[p.p11]) * p.tx
+        values[z * samples + i] = lower * (1 - p.ty) + upper * p.ty
+      }
+      z++
+    }
+  })
+  return values
+}
+
+async function readFrameChunks(packed: Blob, expected: number, accept: (chunk: Uint8Array, offset: number) => void) {
   const reader = packed.stream().pipeThrough(new DecompressionStream('gzip')).getReader()
   let offset = 0
   try {
@@ -137,10 +203,7 @@ export async function decodeFrameSlices(packed: Blob, header: FramesHeader, slic
       if (done) break
       const next = offset + value.byteLength
       if (next > expected) throw new Error('a frame does not match the grid')
-      for (const { offset: start, bytes } of segments) {
-        const a = Math.max(start, offset), b = Math.min(start + bytes.length, next)
-        if (a < b) bytes.set(value.subarray(a - offset, b - offset), a - start)
-      }
+      accept(value, offset)
       offset = next
     }
   } catch (error) {
@@ -148,14 +211,6 @@ export async function decodeFrameSlices(packed: Blob, header: FramesHeader, slic
     throw error
   } finally { reader.releaseLock() }
   if (offset !== expected) throw new Error('a frame does not match the grid')
-  return maps.map(({ data, params, field }) => {
-    if (!params) return new Float32Array(data.bytes.buffer)
-    const view = new DataView(params.bytes.buffer), lo = view.getFloat32(0, true), scale = view.getFloat32(4, true), rooted = ROOTED.has(field)
-    return Float32Array.from(data.bytes, byte => {
-      const value = lo + scale * byte
-      return rooted ? value * value : value
-    })
-  })
 }
 
 /**

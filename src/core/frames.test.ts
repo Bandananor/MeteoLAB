@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AtmosphereModel, applyState, decodeFrame, decodeFrameSlice, DT, encodeFrame, frameIndex, framesHeader, readFramesHeader, RECORD_HEAD, STATE_COLUMNS, STATE_FIELDS } from '.'
+import { decodeFrameSection } from './frames'
 import { SUMMER_DAY } from './fixtures'
 
 describe('light frames of a precise run (frames.ts, roadmap C2)', () => {
@@ -35,6 +36,17 @@ describe('light frames of a precise run (frames.ts, roadmap C2)', () => {
     expect(await decodeFrameSlice(packed, head, 'precipitation', z)).toEqual(copy.precipitation)
     await expect(decodeFrameSlice(packed, head, 'w', nz)).rejects.toThrow('invalid level')
     await expect(decodeFrameSlice(packed.slice(0, -5), head, 'w', z)).rejects.toThrow()
+    const section = await decodeFrameSection(packed, head, 'rain', [0, 0], [2, 2])
+    expect(section.length).toBe(nz * 4)
+    for (let k = 0; k < nz; k++) {
+      const at = k * layer, stride = m.grid.nx
+      expect(section[4 * k]).toBe(copy.rain[at])
+      expect(section[4 * k + 3]).toBe(copy.rain[at + 2 * stride + 2])
+      expect(section[4 * k + 1]).toBeCloseTo((copy.rain[at] + 2 * copy.rain[at + 1] +
+        2 * copy.rain[at + stride] + 4 * copy.rain[at + stride + 1]) / 9, 11)
+    }
+    await expect(decodeFrameSection(packed, head, 'rain', [0, 0], [0, 0])).rejects.toThrow('invalid frame section')
+    await expect(decodeFrameSection(packed, head, 'precipitation', [0, 0], [2, 2])).rejects.toThrow('invalid frame section')
     // Size: a byte a node, then gzip.
     expect(record.length).toBeLessThan(STATE_FIELDS.length * m.grid.n * .6)
   })

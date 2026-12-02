@@ -1,8 +1,9 @@
-import { decodeFrameSlices, frameFields, frameIndex, readFramesHeader, type FrameEntry, type FrameField, type FrameSlice, type FramesHeader } from '../core/frames'
+import { decodeFrameSection, decodeFrameSlices, frameFields, frameIndex, readFramesHeader, type FrameEntry, type FrameField, type FramePoint, type FrameSlice, type FramesHeader } from '../core/frames'
 import { createGrid, domainGrid, MAX_NODES } from '../core/grid'
 import { STATE_COLUMNS } from '../core/state'
 
-export type MapQuery = { type: 'slice'; id: number; frame: number; slices: FrameSlice[] }
+export type MapQuery = { type: 'slice'; id: number; frame: number; slices: FrameSlice[] } |
+  { type: 'section'; id: number; frame: number; field: FrameField; a: FramePoint; b: FramePoint }
 type Request = { type: 'open'; file: Blob } | MapQuery
 export interface MapArchive {
   nx: number; ny: number; nz: number
@@ -57,11 +58,14 @@ scope.addEventListener('message', async ({ data }) => {
       } })
     } else {
       const frame = run?.frames[data.frame]
-      if (!run || !frame || !data.slices.length || data.slices.length > 3) throw new Error('invalid frame selection')
-      const values = await decodeFrameSlices(run.file.slice(frame.offset, frame.offset + frame.length), run.header, data.slices)
+      if (!run || !frame) throw new Error('invalid frame selection')
+      const packed = run.file.slice(frame.offset, frame.offset + frame.length)
+      if (data.type === 'slice' && (!data.slices.length || data.slices.length > 3)) throw new Error('invalid map selection')
+      const values = data.type === 'section' ? [await decodeFrameSection(packed, run.header, data.field, data.a, data.b)] :
+        await decodeFrameSlices(packed, run.header, data.slices)
       scope.postMessage({ type: 'slice', id: data.id, values }, values.map(value => value.buffer))
     }
   } catch {
-    scope.postMessage({ type: 'error', ...(data.type === 'slice' ? { id: data.id } : {}) })
+    scope.postMessage({ type: 'error', ...(data.type !== 'open' ? { id: data.id } : {}) })
   }
 })
