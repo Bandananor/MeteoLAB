@@ -9,6 +9,8 @@ import { SUMMER_DAY } from '../../src/core/fixtures'
 import { GpuTransport } from '../../src/gpu/transport'
 import { GpuElliptic } from '../../src/gpu/elliptic'
 import { GpuDynamics } from '../../src/gpu/dynamics'
+import { rainFallWGSL, rainNumberWGSL, rainProcessesWGSL } from '../../src/gpu/rain2m'
+import { boundedNumber, fallSpeeds, fallSpeedZ, rain2mProcesses } from '../../src/core/rain2m'
 import { NUDGE, startOf } from '../../src/core/model'
 import { ZONE_DEPTH, zoneShape } from '../../src/core/zones'
 
@@ -24,6 +26,80 @@ try {
   } else await runCheck()
 } catch (e) { result.error = String(e?.stack ?? e); log(result.error) }
 result.done = true
+
+async function checkRain2m(device: GPUDevice) {
+  const modes = ['none', 'nssl', 'morrison'] as const
+  // Vapour, cloud, rain, drops/kg, K, Pa, density, seconds.
+  const inputs = [
+    [0, 0, 0, 0, 285, 95000, 1, 2],
+    [.002, 0, 1e-13, 500, 270, 82000, 1, 2],
+    [.002, 0, .001, 0, 290, 101325, 1.2, 2],
+    [.001, 0, .0002, 1e-9, 265, 50000, .6, 2],
+    [.002, .002, .001, 5000, 285, 75000, .8, 2],
+    [.004, .001, .001, 1e10, 290, 90000, 1, 2],
+    [.02, .004, .01, 1, 290, 90000, 1, 2],
+    [.001, .005, 0, 0, 290, 90000, 1, 4],
+    [.001, .005, 0, 0, 230, 40000, .6, 4],
+    [.001, .001, .004, 1000, 285, 85000, 1, 5],
+    [.001, .001, .001, 2500000, 285, 85000, 1, 5],
+    ...[.00199, .00201].map(d => [.002, 0, .004, .004 / (1000 * Math.PI / 6 * d ** 3), 285, 85000, 1, 2]),
+  ]
+  const stride = 16
+  const cases = new Float32Array(inputs.flatMap(row => modes.flatMap((_, mode) =>
+    [0, 1].flatMap(evap => [...row, mode, evap, 0, 0, 0, 0, 0, 0]))))
+  const size = cases.byteLength
+  const data = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+  const read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  try {
+    const module = device.createShaderModule({ code: `${rainNumberWGSL}${rainFallWGSL}${rainProcessesWGSL}
+      @group(0) @binding(0) var<storage, read_write> rows: array<vec4f>;
+      @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+        let i = 4u * id.x;
+        let water = rows[i];
+        let env = rows[i+1u];
+        let flags = rows[i+2u];
+        let value = warmRain(water, env.x, env.y, env.z, env.w, u32(flags.x), flags.y > 0.0);
+        rows[i] = value.water;
+        rows[i+1u] = vec4f(boundedRainNumber(water.z, water.w, env.z), rainFallSpeeds(water.z, water.w, env.z));
+        rows[i+2u].x = value.evaporation;
+      }` })
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    device.queue.writeBuffer(data, 0, cases)
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: data } }] }))
+    pass.dispatchWorkgroups(cases.length / stride)
+    pass.end()
+    encoder.copyBufferToBuffer(data, 0, read, 0, size)
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const actual = new Float32Array(read.getMappedRange())
+    const peaks = { number: 0, speeds: 0, processes: 0, water: 0 }
+    for (let i = 0; i < cases.length; i += stride) {
+      const [v, c, q, n, tk, p, rho, dt, mode, enabled] = cases.subarray(i, i + 10)
+      const fields = [v, c, q, n].map(x => Float32Array.of(x))
+      const evap = rain2mProcesses(fields[0], fields[1], fields[2], fields[3], 0, tk, p, rho, dt, modes[mode], !!enabled)
+      const expected = [...fields.map(f => f[0]), boundedNumber(q, n, rho), ...fallSpeeds(q, n, rho), fallSpeedZ(q, n, rho), evap]
+      expected.forEach((ref, j) => {
+        const key = j === 4 ? 'number' : j >= 5 && j <= 7 ? 'speeds' : 'processes'
+        const value = actual[i + j]
+        if (!(value >= 0)) throw new Error(`Invalid 2M case ${i / stride}, field ${j}: ${value}`)
+        const error = relativeError(Math.abs(value - ref), Math.abs(ref))
+        const limit = key === 'processes' ? 2e-4 : 1e-5
+        if (!(error <= limit)) throw new Error(`2M case ${i / stride}, field ${j}: GPU ${value}, CPU ${ref}, error ${error}`)
+        peaks[key] = Math.max(peaks[key], error)
+      })
+      const residual = Math.abs(actual[i] + actual[i + 1] + actual[i + 2] - (v + c + q))
+      peaks.water = Math.max(peaks.water, relativeError(residual, v + c + q))
+    }
+    if (!(peaks.water <= 2e-7)) throw new Error(`2M water residual: ${peaks.water}`)
+    return { cases: cases.length / stride, ...peaks }
+  } finally {
+    data.destroy()
+    read.destroy()
+  }
+}
 if (params.has('report')) await fetch('/__gpucheck', { method: 'POST', body: JSON.stringify(result) })
 
 async function runCheck() {
@@ -40,6 +116,7 @@ async function runCheck() {
   const carried = model['carried']()
   const gpu = await GpuTransport.create(grid, model.env.rho)
   result.adapter = gpu.adapter
+  result.rain2m = await checkRain2m(gpu['device'])
   gpu.setFaces(flux['mx'], flux['my'], flux['mz'], flux['div'])
   // CPU tendencies (float64), timed.
   const cpu = carried.map(() => new Float64Array(n))
