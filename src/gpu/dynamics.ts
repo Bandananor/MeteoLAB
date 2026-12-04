@@ -12,6 +12,7 @@ import { NUDGE } from '../core/model'
 import { adapterDetails, requestPerformanceAdapter } from './adapter'
 import { GpuElliptic } from './elliptic'
 import { GpuTransport, type Slot } from './transport'
+import { RAIN_MIN } from '../core/rain2m'
 
 const MAP_READ = 1, COPY_SRC = 4, COPY_DST = 8, UNIFORM = 64, STORAGE = 128
 
@@ -122,6 +123,47 @@ struct Drag { factor: f32, fu: f32, fv: f32, ue0: f32, ve0: f32, pad0: f32, pad1
 @group(0) @binding(14) var<uniform> drag: Drag;
 @group(0) @binding(15) var<storage, read> vt: array<f32>;
 @group(0) @binding(16) var<storage, read_write> ground: array<f32>;
+@group(0) @binding(17) var<storage, read_write> drops: array<f32>;
+@group(0) @binding(18) var<storage, read> vn: array<f32>;
+@group(0) @binding(19) var<storage, read> vz: array<f32>;
+
+// The common G1 * (6 / (pi * rhoWater))^2 cancels when recovering number from Z.
+fn rainMoments(i: u32, rho: f32) -> vec4f {
+  let q = dst[i];
+  let n = drops[i];
+  var refl = 0.0;
+  if (q > 0.0 && n > 0.0) { refl = rho * q * q / n; }
+  return vec4f(rho * q, rho * n, rho * n, refl);
+}
+
+// One invocation owns one column. Ascending z keeps the upper neighbour at the old time level.
+@compute @workgroup_size(256)
+fn sedimentRain(@builtin(global_invocation_id) g: vec3u) {
+  let layer = p.nx * p.ny;
+  if (g.x >= layer) { return; }
+  for (var z = 0u; z < p.nz; z++) {
+    let i = z * layer + g.x;
+    let level = lv[3u * z + 1u];
+    let rho = level.y;
+    let old = rainMoments(i, rho);
+    let out = old * vec4f(vt[i], vn[i], vt[i], vz[i]);
+    var incoming = vec4f(0.0);
+    if (z + 1u < p.nz) {
+      let j = i + layer;
+      incoming = rainMoments(j, lv[3u * z + 4u].y) * vec4f(vt[j], vn[j], vt[j], vz[j]);
+    }
+    if (z == 0u) { ground[m.column * layer + g.x] += m.dt * out.x; }
+    let delta = m.dt * (incoming - out) / level.z;
+    let q = dst[i] + delta.x / rho;
+    let n = drops[i] + delta.y / rho;
+    let carried = drops[i] + delta.z / rho;
+    let refl = old.w + delta.w;
+    dst[i] = max(0.0, q);
+    var limited = carried;
+    if (refl > 0.0) { limited = min(carried, rho * q * q / refl); }
+    drops[i] = select(0.0, max(n, limited), q > ${RAIN_MIN});
+  }
+}
 
 const G = 9.81; const LV = 2.5e6; const CP = 1004.0; const RD = 287.05; const EPS = 0.622; const PRANDTL = 0.33333334;
 
@@ -211,13 +253,17 @@ type Kernel = 'loading' | 'buoyancy' | 'rigid' | 'profileTendency'
 const USES: Record<Kernel, number[]> = {
   loading: [0, 7, 9, 10, 11, 12, 13, 14], buoyancy: [0, 1, 2, 3, 4, 5, 6, 7, 8], rigid: [0, 8], profileTendency: [0, 2, 15, 16, 17],
 }
-type PhysKernel = 'sediment' | 'copyBack' | 'viscosity' | 'mix' | 'surface'
+type PhysKernel = 'sediment' | 'sedimentRain' | 'copyBack' | 'viscosity' | 'mix' | 'surface'
 const PHYS_USES: Record<PhysKernel, number[]> = {
+  sedimentRain: [0, 1, 9, 13, 15, 16, 17, 18, 19],
   sediment: [0, 1, 9, 10, 11, 15, 16], copyBack: [0, 11, 13], viscosity: [0, 1, 2, 3, 4, 5, 6, 7, 8], mix: [0, 1, 8, 9, 10, 11, 12], surface: [0, 2, 3, 4, 14],
 }
 
 /** A falling field for the GPU's sedimentation (model.ts fallInputs): its index among the fields, fall speed, sub-steps. */
-export interface DynamicsFall { k: number; vt: Float32Array; parts: number }
+export interface DynamicsFall {
+  k: number; vt: Float32Array; parts: number
+  rain2m?: { number: number; vn: Float32Array; vz: Float32Array }
+}
 
 /** What the GPU's turbulence, friction and projection need (model.ts mixingInputs). */
 export interface MixingInputs {
@@ -268,6 +314,7 @@ export class GpuDynamics {
   private readonly cond: GPUBuffer; private readonly dragParams: GPUBuffer
   private ground: GPUBuffer | null = null; private groundRead: GPUBuffer | null = null
   private readonly fallBuffers: GPUBuffer[] = []; private readonly fallParams: GPUBuffer[] = []
+  private rainSpeeds?: GPUBuffer[]
   private readonly mixParams: GPUBuffer[] = []; private readonly mixBases: GPUBuffer[] = []
   private slots: Slot[] = []; private thetaIndex = -1
 
@@ -351,6 +398,15 @@ export class GpuDynamics {
     const pass = enc.beginComputePass()
     falls.forEach((f, j) => {
       const q = slots[f.k].q
+      if (f.rain2m) {
+        const speeds = this.rainSpeeds ??= [0, 1].map(() => d.createBuffer({ size: 4 * n, usage: STORAGE | COPY_DST }))
+        d.queue.writeBuffer(speeds[0], 0, f.rain2m.vn)
+        d.queue.writeBuffer(speeds[1], 0, f.rain2m.vz)
+        const group = this.physGroup('sedimentRain', { 0: this.physParams, 1: this.physLevels, 9: this.fallParams[j],
+          13: q, 15: this.fallBuffers[j], 16: this.ground!, 17: slots[f.rain2m.number].q, 18: speeds[0], 19: speeds[1] })
+        for (let part = 0; part < f.parts; part++) this.physDispatch(pass, 'sedimentRain', group, layer)
+        return
+      }
       const fall = this.physGroup('sediment', { 0: this.physParams, 1: this.physLevels, 9: this.fallParams[j], 10: q, 11: this.scratch, 15: this.fallBuffers[j], 16: this.ground! })
       const back = this.physGroup('copyBack', { 0: this.physParams, 11: this.scratch, 13: q })
       for (let part = 0; part < f.parts; part++) { this.physDispatch(pass, 'sediment', fall, n); this.physDispatch(pass, 'copyBack', back, n) }

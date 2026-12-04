@@ -948,8 +948,7 @@ export class AtmosphereModel implements TaskModel {
     this.updateGround(); this.updateShade()
     this.runner.run('fall', nz, dt)
     if (this.withIce()) this.collectHail(dt)
-    // Two-moment rain falls here, on the CPU, either way (its mass and number together, sedimentRain2m).
-    if (this.rain2m()) this.sedimentRain2m(dt)
+    if (sediment && this.rain2m()) this.sedimentRain2m(dt)
     if (this.ice2m()) { this.sedimentIce2m(dt, GRAUPEL_2M, this.graupel, this.graupelNumber, this.graupelVolume, this.graupelFall, this.graupelFallNumber); this.sedimentIce2m(dt, HAIL_2M, this.hail, this.hailNumber, this.hailVolume, this.hailFall, this.hailFallNumber) }
     if (sediment) this.sedimentStep(dt)
   }
@@ -994,7 +993,7 @@ export class AtmosphereModel implements TaskModel {
    * the mass's speed gives: N = max(min(N_Z, N_m), N). So the leading edge of a shaft does not fill with a few huge drops
    * (a two-moment scheme's excessive size sorting) nor its tail with too many small ones. Sub-steps by the fastest speed.
    */
-  private sedimentRain2m(dt: number) {
+  sedimentRain2m(dt: number) {
     const rho = this.env.rho, q = this.rain, num = this.rainNumber
     this.sediment2m(dt, q, num, null, this.fallSpeed, this.rainFallNumber, (i, z) => q[i] > RAIN_MIN ? fallSpeedZ(q[i], num[i], rho[z]) : 0, G1, () => RHO_W, RAIN_MIN)
   }
@@ -1050,8 +1049,21 @@ export class AtmosphereModel implements TaskModel {
   fallInputs(dt: number) {
     const carried = this.carried(), index = (f: Float32Array) => carried.findIndex(c => c.field === f)
     const list = [...this.sedimented().map(([f, vt]) => ({ k: index(f), vt, deposit: true })), ...(this.electrified() ? this.chargeFalls().map(([f, vt]) => ({ k: index(f), vt, deposit: false })) : [])]
-    return list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
+    const falls = list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
+    if (!this.rain2m()) return falls
+    // Mass and number speeds precede hail collection. Z and the global CFL use the post-collection rain.
+    const { n, nz, layer, hz } = this.grid
+    const vz = this.rainZGpu ??= new Float32Array(n)
+    let courant = 0
+    for (let z = 0; z < nz; z++) for (let i = z * layer; i < (z + 1) * layer; i++) {
+      vz[i] = fallSpeedZ(this.rain[i], this.rainNumber[i], this.env.rho[z])
+      courant = Math.max(courant, dt * vz[i] / hz[z], dt * this.fallSpeed[i] / hz[z])
+    }
+    return [{ k: index(this.rain), vt: this.fallSpeed, deposit: true, parts: Math.max(1, Math.ceil(courant / .8)),
+      rain2m: { number: index(this.rainNumber), vn: this.rainFallNumber, vz } }, ...falls]
   }
+
+  private rainZGpu?: Float32Array
 
   /** What fell through the ground in the GPU's sedimentation (per fall of fallInputs, per column: rho0 q Vt dt summed). */
   landed(falls: readonly { deposit: boolean }[], ground: readonly ArrayLike<number>[]) {

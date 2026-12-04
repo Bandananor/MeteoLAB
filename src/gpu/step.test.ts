@@ -4,6 +4,25 @@ import { SUMMER_DAY } from '../core/fixtures'
 import type { GpuDynamics } from './dynamics'
 import { gpuStep } from './step'
 
+it('falls back to CPU rain sedimentation exactly once when 2M transport fails', async () => {
+  const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
+  const make = () => {
+    const m = new AtmosphereModel({ ...SUMMER_DAY, moments: 2, transport: 'weno' }, grid)
+    m.rain.fill(.001)
+    m.rainNumber.fill(3000)
+    return m
+  }
+  const model = make(), cpu = make()
+  const gpu = { errors: [], step: async () => { throw new Error('lost device') } } as unknown as GpuDynamics
+  const result = await gpuStep(model, gpu, DT)
+  cpu.step(DT)
+  expect(result.failed).toContain('lost device')
+  expect(cpu.precipitation.some(x => x > 0)).toBe(true)
+  expect(model.precipitation).toEqual(cpu.precipitation)
+  expect(model.rain).toEqual(cpu.rain)
+  expect(model.rainNumber).toEqual(cpu.rainNumber)
+})
+
 it.each(['transport', 'ground', 'mixing', 'pressure'] as const)('keeps the state finite after invalid GPU %s', async phase => {
   const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
   const model = new AtmosphereModel({ ...SUMMER_DAY }, grid)

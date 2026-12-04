@@ -102,7 +102,75 @@ async function checkRain2m(device: GPUDevice) {
 }
 if (params.has('report')) await fetch('/__gpucheck', { method: 'POST', body: JSON.stringify(result) })
 
+async function checkRainFall() {
+  const grid = createGrid({ nx: 12, ny: 10, nz: 16, width: 18000, depth: 15000, height: 12000 })
+  const { n, layer, hz } = grid
+  const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2 }, grid)
+  const dyn = await GpuDynamics.create(grid, make().env)
+  const d = dyn['device'], size = 4 * (2 * n + layer)
+  const read = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const results = []
+  try {
+    for (const dt of [DT, hz[0] / 3]) {
+      const m = make()
+      for (let i = 0; i < n; i++) {
+        if (i % 7 === 0) continue
+        m.rain[i] = .0001 * (1 + i % 37)
+        m.rainNumber[i] = [20, 2000, 50000, 0, 500][i % 5]
+      }
+      m.beginStep(dt, false)
+      const [fall] = m.fallInputs(dt)
+      if (!fall.rain2m || (dt === DT ? fall.parts !== 1 : fall.parts < 2)) throw new Error('Missing 2M substep coverage')
+      const mass = q => q.reduce((sum, x, i) => {
+        const z = Math.floor(i / layer)
+        return sum + x * m.env.rho[z] * hz[z]
+      }, 0)
+      const before = mass(m.rain)
+      const slots = m.dynamicsInputs().fields.map((f, k) => dyn['transport'].slot(k, f.monotone))
+      const q = slots[fall.k].q, number = slots[fall.rain2m.number].q
+      d.queue.writeBuffer(q, 0, m.rain)
+      d.queue.writeBuffer(number, 0, m.rainNumber)
+      dyn['writePhysics'](dt, null)
+      const enc = d.createCommandEncoder()
+      dyn['encodeFalls'](enc, [fall], slots, dt)
+      enc.copyBufferToBuffer(q, 0, read, 0, 4 * n)
+      enc.copyBufferToBuffer(number, 0, read, 4 * n, 4 * n)
+      enc.copyBufferToBuffer(dyn['ground'], 0, read, 8 * n, 4 * layer)
+      d.queue.submit([enc.finish()])
+      m.sedimentRain2m(dt)
+      await read.mapAsync(GPUMapMode.READ)
+      const data = new Float32Array(read.getMappedRange().slice(0))
+      read.unmap()
+      if (dyn.errors.length || !data.every(x => x >= 0 && Number.isFinite(x))) throw new Error('Invalid rain fall: ' + dyn.errors)
+      const rain = data.subarray(0, n), drops = data.subarray(n, 2 * n), ground = data.subarray(2 * n)
+      const water = Math.abs(mass(rain) + ground.reduce((s, x) => s + x, 0) - before) / before
+      const error = (a, b) => relativeError(a.reduce((v, x, i) => Math.max(v, Math.abs(x - b[i])), 0), Math.max(...b))
+      const row = { parts: fall.parts, rain: error(rain, m.rain), drops: error(drops, m.rainNumber), ground: error(ground, m.precipitation), water }
+      if (!(Math.max(row.rain, row.drops, row.ground) < 1e-5 && water < 2e-7)) throw new Error('Rain fall: ' + JSON.stringify(row))
+      results.push(row)
+    }
+    const cpu = make(), gpu = make()
+    for (const model of [cpu, gpu]) {
+      model.rain.fill(.001, 0, layer * 3)
+      model.rainNumber.fill(3000, 0, layer * 3)
+    }
+    cpu.step(DT)
+    const step = await stepWithGpu(gpu, dyn, DT)
+    if (step.failed) throw new Error(step.failed)
+    const full = {}
+    for (const key of ['rain', 'rainNumber', 'precipitation']) {
+      const ref = cpu[key], values = gpu[key]
+      const peak = Math.max(...ref)
+      full[key] = values.reduce((e, x, i) => Math.max(e, Math.abs(x - ref[i])), 0) / peak
+      if (!(peak > 0 && full[key] < 5e-3)) throw new Error('Full 2M step: ' + JSON.stringify(full))
+    }
+    results.push({ full })
+    return results
+  } finally { read.destroy(); dyn.destroy() }
+}
+
 async function runCheck() {
+  result.rainFall = await checkRainFall()
   const spacing = Number(params.get('spacing') ?? 0), base0 = { ...SUMMER_DAY, ...SCENARIOS.find(s => s.name === name).values }, config0 = spacing ? { ...base0, spacing } : base0
   // ?zones=1: a warm moist zone of 20 km at the domain's middle (checks the buoyancy against a zone's own air).
   const config = params.get('zones') ? { ...config0, zones: [{ points: [[10, 10], [30, 10], [30, 30], [10, 30]], temperature: 3, moisture: 2 }] } : config0
