@@ -12,7 +12,7 @@ function validate(result) {
   if (result.unavailable) throw new Error(`WebGPU unavailable: ${result.unavailable}`)
   if (result.error || result.stepFailed) throw new Error(result.error || result.stepFailed)
   console.log('2M rain:', result.rain2m)
-  console.log('2M sedimentation:', result.rainFall)
+  console.log('2M sedimentation:', JSON.stringify(result.momentFall))
   const fullStep = result.fullStep
   const errors = [...result.errors, ...result.ellipticErrors, ...result.dynamicsErrors, ...fullStep.errors]
   if (errors.length) throw new Error(`WebGPU errors: ${errors.join('\n')}`)

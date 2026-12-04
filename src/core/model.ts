@@ -948,9 +948,13 @@ export class AtmosphereModel implements TaskModel {
     this.updateGround(); this.updateShade()
     this.runner.run('fall', nz, dt)
     if (this.withIce()) this.collectHail(dt)
-    if (sediment && this.rain2m()) this.sedimentRain2m(dt)
+    if (sediment) { this.sedimentMoments(dt); this.sedimentStep(dt) }
+  }
+
+  /** CPU path, also used after an unsuccessful GPU transport. */
+  sedimentMoments(dt: number) {
+    if (this.rain2m()) this.sedimentRain2m(dt)
     if (this.ice2m()) { this.sedimentIce2m(dt, GRAUPEL_2M, this.graupel, this.graupelNumber, this.graupelVolume, this.graupelFall, this.graupelFallNumber); this.sedimentIce2m(dt, HAIL_2M, this.hail, this.hailNumber, this.hailVolume, this.hailFall, this.hailFallNumber) }
-    if (sediment) this.sedimentStep(dt)
   }
 
   /** Whether the rain is two-moment (rainMoments 2; with the WENO transport only). */
@@ -993,7 +997,7 @@ export class AtmosphereModel implements TaskModel {
    * the mass's speed gives: N = max(min(N_Z, N_m), N). So the leading edge of a shaft does not fill with a few huge drops
    * (a two-moment scheme's excessive size sorting) nor its tail with too many small ones. Sub-steps by the fastest speed.
    */
-  sedimentRain2m(dt: number) {
+  private sedimentRain2m(dt: number) {
     const rho = this.env.rho, q = this.rain, num = this.rainNumber
     this.sediment2m(dt, q, num, null, this.fallSpeed, this.rainFallNumber, (i, z) => q[i] > RAIN_MIN ? fallSpeedZ(q[i], num[i], rho[z]) : 0, G1, () => RHO_W, RAIN_MIN)
   }
@@ -1050,20 +1054,30 @@ export class AtmosphereModel implements TaskModel {
     const carried = this.carried(), index = (f: Float32Array) => carried.findIndex(c => c.field === f)
     const list = [...this.sedimented().map(([f, vt]) => ({ k: index(f), vt, deposit: true })), ...(this.electrified() ? this.chargeFalls().map(([f, vt]) => ({ k: index(f), vt, deposit: false })) : [])]
     const falls = list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
-    if (!this.rain2m()) return falls
-    // Mass and number speeds precede hail collection. Z and the global CFL use the post-collection rain.
+    if (!this.rain2m() && !this.ice2m()) return falls
     const { n, nz, layer, hz } = this.grid
-    const vz = this.rainZGpu ??= new Float32Array(n)
-    let courant = 0
-    for (let z = 0; z < nz; z++) for (let i = z * layer; i < (z + 1) * layer; i++) {
-      vz[i] = fallSpeedZ(this.rain[i], this.rainNumber[i], this.env.rho[z])
-      courant = Math.max(courant, dt * vz[i] / hz[z], dt * this.fallSpeed[i] / hz[z])
+    const moment = (q: Float32Array, num: Float32Array, vt: Float32Array, vn: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => {
+      let vz = this.momentZGpu.get(q)
+      if (!vz) { vz = new Float32Array(n); this.momentZGpu.set(q, vz) }
+      let courant = 0
+      for (let z = 0; z < nz; z++) for (let i = z * layer; i < (z + 1) * layer; i++) {
+        const rho = this.env.rho[z]
+        vz[i] = ice ? momentSpeed(ice.c, q[i], num[i], ice.vol[i], rho, 6) : fallSpeedZ(q[i], num[i], rho)
+        courant = Math.max(courant, dt * vz[i] / hz[z], dt * vt[i] / hz[z])
+      }
+      return { k: index(q), vt, deposit: true, parts: Math.max(1, Math.ceil(courant / .8)),
+        moments: { number: index(num), vn, vz, ice: ice && { volume: index(ice.vol), ...ice.c } } }
     }
-    return [{ k: index(this.rain), vt: this.fallSpeed, deposit: true, parts: Math.max(1, Math.ceil(courant / .8)),
-      rain2m: { number: index(this.rainNumber), vn: this.rainFallNumber, vz } }, ...falls]
+    const coupled = []
+    if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber, this.fallSpeed, this.rainFallNumber))
+    if (this.ice2m()) {
+      coupled.push(moment(this.graupel, this.graupelNumber, this.graupelFall, this.graupelFallNumber, { c: GRAUPEL_2M, vol: this.graupelVolume }))
+      coupled.push(moment(this.hail, this.hailNumber, this.hailFall, this.hailFallNumber, { c: HAIL_2M, vol: this.hailVolume }))
+    }
+    return [...coupled, ...falls]
   }
 
-  private rainZGpu?: Float32Array
+  private readonly momentZGpu = new WeakMap<Float32Array, Float32Array>()
 
   /** What fell through the ground in the GPU's sedimentation (per fall of fallInputs, per column: rho0 q Vt dt summed). */
   landed(falls: readonly { deposit: boolean }[], ground: readonly ArrayLike<number>[]) {

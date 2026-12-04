@@ -4,12 +4,14 @@ import { SUMMER_DAY } from '../core/fixtures'
 import type { GpuDynamics } from './dynamics'
 import { gpuStep } from './step'
 
-it('falls back to CPU rain sedimentation exactly once when 2M transport fails', async () => {
+it('falls back to CPU sedimentation exactly once when 2M transport fails', async () => {
   const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
   const make = () => {
     const m = new AtmosphereModel({ ...SUMMER_DAY, moments: 2, transport: 'weno' }, grid)
     m.rain.fill(.001)
     m.rainNumber.fill(3000)
+    m.graupel.fill(.0005); m.graupelNumber.fill(100); m.graupelVolume.fill(.0005 / 350)
+    m.hail.fill(.0005); m.hailNumber.fill(3); m.hailVolume.fill(.0005 / 800)
     return m
   }
   const model = make(), cpu = make()
@@ -21,6 +23,9 @@ it('falls back to CPU rain sedimentation exactly once when 2M transport fails', 
   expect(model.precipitation).toEqual(cpu.precipitation)
   expect(model.rain).toEqual(cpu.rain)
   expect(model.rainNumber).toEqual(cpu.rainNumber)
+  for (const key of ['graupel', 'graupelNumber', 'graupelVolume', 'hail', 'hailNumber', 'hailVolume', 'hailGround', 'hailSize'] as const) {
+    expect(model[key]).toEqual(cpu[key])
+  }
 })
 
 it.each(['transport', 'ground', 'mixing', 'pressure'] as const)('keeps the state finite after invalid GPU %s', async phase => {
