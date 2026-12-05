@@ -4,10 +4,10 @@ import { SUMMER_DAY } from '../core/fixtures'
 import type { GpuDynamics } from './dynamics'
 import { gpuStep } from './step'
 
-it('falls back to CPU sedimentation exactly once when 2M transport fails', async () => {
+it.each([true, false])('falls back to CPU sedimentation exactly once with lightning %s', async lightning => {
   const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
   const make = () => {
-    const m = new AtmosphereModel({ ...SUMMER_DAY, moments: 2, transport: 'weno' }, grid)
+    const m = new AtmosphereModel({ ...SUMMER_DAY, moments: 2, transport: 'weno', lightning }, grid)
     m.rain.fill(.001)
     m.rainNumber.fill(3000)
     m.graupel.fill(.0005); m.graupelNumber.fill(100); m.graupelVolume.fill(.0005 / 350)
@@ -17,10 +17,15 @@ it('falls back to CPU sedimentation exactly once when 2M transport fails', async
   const model = make(), cpu = make()
   for (let z = 0; z < grid.nz; z++) cpu.runTask('fall', z, DT)
   const skipped = [model.rainFallNumber, model.graupelFallNumber, model.hailFallNumber]
+  if (!lightning) skipped.push(model.graupelFall, model.hailFall)
   for (const speed of skipped) speed.fill(NaN)
   const gpu = { errors: [], step: async () => {
     for (const speed of skipped) expect(speed.every(Number.isNaN)).toBe(true)
-    for (const key of ['fallSpeed', 'graupelFall', 'hailFall'] as const) expect(model[key]).toEqual(cpu[key])
+    expect(model.fallSpeed).toEqual(cpu.fallSpeed)
+    if (lightning) {
+      expect(model.graupelFall).toEqual(cpu.graupelFall)
+      expect(model.hailFall).toEqual(cpu.hailFall)
+    }
     throw new Error('lost device')
   } } as unknown as GpuDynamics
   const result = await gpuStep(model, gpu, DT)

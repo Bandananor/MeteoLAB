@@ -106,7 +106,7 @@ if (params.has('report')) await fetch('/__gpucheck', { method: 'POST', body: JSO
 async function checkMomentFall() {
   const grid = createGrid({ nx: 12, ny: 10, nz: 16, width: 18000, depth: 15000, height: 12000 })
   const { n, layer, hz } = grid
-  const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2 }, grid)
+  const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2, lightning: false }, grid)
   const dyn = await GpuDynamics.create(grid, make().env)
   const d = dyn['device'], velocityOffset = 3 * n + layer, courantOffset = velocityOffset + 4 * n
   const size = 4 * (courantOffset + 1)

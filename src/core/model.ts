@@ -747,12 +747,15 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** The hail swath: hail leaving the ground nodes this step (before sedimentation moves it) and the largest stones. */
-  private collectHail(dt: number) {
+  private collectHail(dt: number, computeSpeed = false) {
     const rho = this.env.rho, c = this.groundCell, w = this.groundWeight, g = this.groundLevel, layer = this.grid.layer
     for (let b = 0; b < layer; b++) {
       const z = g ? g[b] : 0, i = b + z * layer, h = this.hail[i]
       if (!(h > 1e-9)) continue
-      this.deposit(b, rho[z] * h * this.hailFall[i] * dt, this.hailGround)
+      const speed = computeSpeed
+        ? Math.fround(momentSpeed(HAIL_2M, h, this.hailNumber[i], this.hailVolume[i], rho[z], 3))
+        : this.hailFall[i]
+      this.deposit(b, rho[z] * h * speed * dt, this.hailGround)
       const size = this.largestHail(i, rho[z]) * 1000
       for (let j = 0; j < 4; j++) if (w[b * 4 + j] > 0) this.hailSize[c[b * 4 + j]] = Math.max(this.hailSize[c[b * 4 + j]], size)
     }
@@ -947,7 +950,7 @@ export class AtmosphereModel implements TaskModel {
     const { nz } = this.grid
     this.updateGround(); this.updateShade()
     this.runner.run(sediment ? 'fall' : 'fallGpu', nz, dt)
-    if (this.withIce()) this.collectHail(dt)
+    if (this.withIce()) this.collectHail(dt, !sediment && this.ice2m() && !this.electrified())
     if (sediment) { this.sedimentMoments(dt); this.sedimentStep(dt) }
   }
 
@@ -1296,7 +1299,8 @@ export class AtmosphereModel implements TaskModel {
       case 'fallGpu':
       case 'fall': {
         const rho = this.env.rho, intercept = this.rainIntercept, numbers = phase === 'fall'
-        const rain2m = this.rain2m(), ice2m = this.ice2m()
+        const rain2m = this.rain2m(), ice2m = this.ice2m(), electric = this.electrified()
+        const iceMassSpeeds = numbers || electric
         for (let i = k * layer, end = i + layer; i < end; i++) {
           this.snowFall[i] = snowFallSpeed(this.snow[i], rho[k], rho[0])
           if (!rain2m) this.fallSpeed[i] = fallSpeed(this.rain[i], rho[k], rho[0], intercept === 'fixed' || !(this.rain[i] > 0) ? N0_MP : interceptOf(intercept, this.rain[i], rho[k]))
@@ -1310,14 +1314,16 @@ export class AtmosphereModel implements TaskModel {
             this.hailFall[i] = hailFallSpeed(this.hail[i], rho[k])
             continue
           }
-          this.graupelFall[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 3)
-          this.hailFall[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 3)
+          if (iceMassSpeeds) {
+            this.graupelFall[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 3)
+            this.hailFall[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 3)
+          }
           if (numbers) {
             this.graupelFallNumber[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 0)
             this.hailFallNumber[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 0)
           }
         }
-        if (this.electrified()) for (let i = k * layer, end = i + layer; i < end; i++) {
+        if (electric) for (let i = k * layer, end = i + layer; i < end; i++) {
           const is = this.ice[i] + this.snow[i], gh = this.graupel[i] + this.hail[i]
           this.chargeFallIce[i] = is > 0 ? this.snow[i] * this.snowFall[i] / is : 0
           this.chargeFallGraupel[i] = gh > 0 ? (this.graupel[i] * this.graupelFall[i] + this.hail[i] * this.hailFall[i]) / gh : 0
