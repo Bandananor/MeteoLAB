@@ -8,14 +8,14 @@
 // result with the TypeScript stages.
 import type { Grid } from '../core/grid'
 import { G } from '../core/constants'
-import { NUDGE } from '../core/model'
+import { NUDGE, type AtmosphereModel } from '../core/model'
 import { adapterDetails, requestPerformanceAdapter } from './adapter'
 import { GpuElliptic } from './elliptic'
 import { GpuTransport, type Slot } from './transport'
 import { RAIN_MIN } from '../core/rain2m'
 import { ICE2M_MIN, meanVolumeOf, type IceClass } from '../core/ice2m'
 import { iceSpeedsWGSL } from './ice2m'
-import { rainFallWGSL, rainNumberWGSL } from './rain2m'
+import { rainFallWGSL, rainNumberWGSL, rainProcessesWGSL } from './rain2m'
 
 const MAP_READ = 1, COPY_SRC = 4, COPY_DST = 8, UNIFORM = 64, STORAGE = 128
 
@@ -615,6 +615,64 @@ export class GpuDynamics {
   }
 
   /** Frees the device and its buffers. */
+  private warmRainBuffers?: ReturnType<GpuDynamics['createWarmRain']>
+
+  private createWarmRain() {
+    const d = this.device, n = this.grid.n
+    const input = d.createBuffer({ size: 32 * n, usage: STORAGE | COPY_DST })
+    const flags = d.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
+    const output = d.createBuffer({ size: 16 * n, usage: STORAGE | COPY_SRC })
+    const read = d.createBuffer({ size: 16 * n, usage: MAP_READ | COPY_DST })
+    const module = d.createShaderModule({ code: `${rainNumberWGSL}${rainProcessesWGSL}
+      @group(0) @binding(0) var<storage, read> cells: array<vec4f>;
+      @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
+      @group(0) @binding(2) var<uniform> options: vec4u;
+      @compute @workgroup_size(256)
+      fn main(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i >= arrayLength(&results)) { return; }
+        let env = cells[2u * i + 1u];
+        let r = warmRain(cells[2u * i], env.x, env.y, env.z, env.w, options.x, options.y != 0u);
+        results[i] = vec4f(r.water.yzw, r.evaporation);
+      }` })
+    const pipeline = d.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const group = d.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+      entries: [input, output, flags].map((buffer, binding) => ({ binding, resource: { buffer } })) })
+    return { input, flags, output, read, pipeline, group, cells: new Float32Array(8 * n) }
+  }
+
+  async warmRain(model: AtmosphereModel, dt: number) {
+    const d = this.device, n = this.grid.n, target = model.gpuRainResult
+    if (!target || 32 * n > Math.min(d.limits.maxStorageBufferBindingSize, d.limits.maxBufferSize)) return false
+    const b = this.warmRainBuffers ??= this.createWarmRain()
+    const { breakup, evaporate } = model.packWarmRain(b.cells, dt)
+    const mode = breakup === 'nssl' ? 1 : breakup === 'morrison' ? 2 : 0
+    d.queue.writeBuffer(b.flags, 0, Uint32Array.of(mode, Number(evaporate), 0, 0))
+    d.queue.writeBuffer(b.input, 0, b.cells)
+    const enc = d.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(b.pipeline)
+    pass.setBindGroup(0, b.group)
+    pass.dispatchWorkgroups(Math.ceil(n / 256))
+    pass.end()
+    enc.copyBufferToBuffer(b.output, 0, b.read, 0, 16 * n)
+    d.queue.submit([enc.finish()])
+    await b.read.mapAsync(MAP_READ)
+    try {
+      const result = new Float32Array(b.read.getMappedRange())
+      for (let i = 0; i < n; i++) {
+        const j = 4 * i
+        const cloud = result[j], rain = result[j + 1], count = result[j + 2], evaporation = result[j + 3]
+        const before = b.cells[8 * i + 1] + b.cells[8 * i + 2]
+        const residual = Math.abs(cloud + rain + evaporation - before)
+        if (!(cloud >= 0 && rain >= 0 && evaporation >= 0 && count >= 0 && Number.isFinite(count)
+          && residual <= 1e-6 * before + 1e-15)) throw new Error(`Invalid GPU rain balance at cell ${i}`)
+      }
+      target.set(result)
+      return true
+    } finally { b.read.unmap() }
+  }
+
   destroy() { this.device.destroy() }
 
   private group(k: Kernel, buffers: Record<number, GPUBuffer>) {

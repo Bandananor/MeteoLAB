@@ -203,6 +203,7 @@ export class AtmosphereModel implements TaskModel {
    * otherwise): transported like the rain and falling with its number-weighted speed (rainFallNumber).
    */
   readonly rainNumber: Float32Array; readonly rainFallNumber: Float32Array
+  readonly gpuRainResult?: Float32Array
   /**
    * Two-moment graupel and hail (Э1 step 2, ice2m.ts; iceMoments 2 only, zero otherwise): particles per kg of air, their
    * volume (m3 per kg: the density is q / V), and the number-weighted fall speeds.
@@ -352,6 +353,7 @@ export class AtmosphereModel implements TaskModel {
     const f = () => new Float32Array(grid.n)
     this.u = shared('u'); this.v = shared('v'); this.w = shared('w'); this.theta = shared('theta'); this.q = shared('q'); this.cloud = shared('cloud'); this.rain = shared('rain'); this.cold = shared('cold')
     this.rainNumber = shared('rainNumber'); this.rainFallNumber = shared('rainFallNumber')
+    if (config.moments === 2) this.gpuRainResult = shared('gpuRainResult', 4 * grid.n)
     this.graupelNumber = shared('graupelNumber'); this.graupelVolume = shared('graupelVolume'); this.hailNumber = shared('hailNumber'); this.hailVolume = shared('hailVolume')
     this.graupelFallNumber = shared('graupelFallNumber'); this.hailFallNumber = shared('hailFallNumber')
     this.ice = shared('ice'); this.iceNumber = shared('iceNumber'); this.snow = shared('snow'); this.snowFall = shared('snowFall'); this.graupel = shared('graupel'); this.graupelFall = shared('graupelFall'); this.hail = shared('hail'); this.hailFall = shared('hailFall')
@@ -1199,13 +1201,42 @@ export class AtmosphereModel implements TaskModel {
 
   /** (WENO) the positivity fix of the transported fields, then the physics node by node. */
   physicsStep(dt: number) {
+    this.finishTransport(dt)
+    this.runPhysics(dt, false)
+  }
+
+  finishTransport(dt: number) {
     if (this.scheme() === 'weno') {
       const carried = this.carried()
       this.runner.run('finish', carried.length, dt)
       for (let k = 0; k < carried.length; k++) if (carried[k].conserve) this.negativeFilled += this.taskNegative[k]
     }
-    // Microphysics, buoyancy, Coriolis, surface fluxes and the sponge: node by node, one task per level.
-    this.runner.run('physics', this.grid.nz, dt)
+  }
+
+  /** Reproduce the Float32 advection updates at the entrance to the rain processes. */
+  packWarmRain(input: Float32Array, dt: number) {
+    const { layer, nz } = this.grid
+    for (let z = 0; z < nz; z++) {
+      const [theta, vapour] = this.envNow(z)
+      const [nextTheta, nextVapour] = this.envNow(z, this.time + dt)
+      const dTheta = nextTheta - theta, dq = nextVapour - vapour
+      for (let i = z * layer; i < (z + 1) * layer; i++) {
+        const j = 8 * i
+        input[j] = dTheta || dq ? Math.max(0, this.q[i] + dq) : this.q[i]
+        input[j + 1] = this.cloud[i]
+        input[j + 2] = this.rain[i]
+        input[j + 3] = this.rainNumber[i]
+        input[j + 4] = Math.fround(this.theta[i] + dTheta) * this.env.exner[z]
+        input[j + 5] = this.env.p[z]
+        input[j + 6] = this.env.rho[z]
+        input[j + 7] = dt
+      }
+    }
+    return { breakup: this.rainBreakup, evaporate: processOn(this.config, 'evaporation') }
+  }
+
+  runPhysics(dt: number, gpuRain: boolean) {
+    this.runner.run(gpuRain ? 'physicsGpuRain' : 'physics', this.grid.nz, dt)
     const lw = this.levelWater, wb = this.water
     for (let k = 0; k < lw.length; k += 4) { wb.condensed += lw[k]; wb.evaporated += lw[k + 1]; wb.rainEvaporated += lw[k + 2]; wb.surface += lw[k + 3] }
     for (const c of this.levelCharge) this.charge.separated += c
@@ -1357,7 +1388,11 @@ export class AtmosphereModel implements TaskModel {
         if (c.decay !== 1) { const keep = c.decay ** dt; for (let i = 0; i < a.length; i++) a[i] *= keep }
         break
       }
-      case 'physics': this.physics(k, dt); if (startOf(this.config) === 'nudge' && !this.staged()) this.nudgeLevel(k, this.time + dt / 2, null, dt); break
+      case 'physicsGpuRain':
+      case 'physics':
+        this.physics(k, dt, phase === 'physicsGpuRain' ? this.gpuRainResult : undefined)
+        if (startOf(this.config) === 'nudge' && !this.staged()) this.nudgeLevel(k, this.time + dt / 2, null, dt)
+        break
       case 'faces': this.flux.faces(this.u, this.v, this.w, k, k + 1); break
       case 'faceDivergence': this.flux.divergence(k, k + 1); break
       case 'faceForward': this.flux.forward(k, k + 1); break
@@ -1445,7 +1480,7 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** Microphysics, buoyancy, Coriolis, surface fluxes and the sponge at every node of level z (nodes are independent). */
-  private physics(z: number, dt: number) {
+  private physics(z: number, dt: number, gpuRain?: Float32Array) {
     const { nx, ny, zs, height: H, layer } = this.grid, withIce = this.withIce(), staged = this.staged()
     // The water budget of this level: kg per unit of mixing ratio at a node (rho dV), the four terms.
     const nodeMass = this.grid.dx * this.grid.dy * this.grid.hz[z] * this.env.rho[z], lw = this.levelWater, l4 = z * 4
@@ -1490,7 +1525,17 @@ export class AtmosphereModel implements TaskModel {
           if (electric) { before[0] = ice[i] + snow[i]; before[1] = graupel[i] + hail[i]; before[2] = rain[i]; before[3] = cloud[i] }
           // Kessler warm rain, then saturation adjustment (vapour and cloud water in equilibrium after every step).
           // Evaporation of rain and cloud feeds the cold-pool indicator.
-          const evap = !this.rainFormation ? 0 : rain2m ? rain2mProcesses(q, cloud, rain, rainNumber, i, theta[i] * exner, p, rhoZ, dt, this.rainBreakup, evaporate) : rainProcesses(q, cloud, rain, i, theta[i] * exner, p, rhoZ, dt, intercept, evaporate)
+          let evap = 0
+          if (gpuRain) {
+            cloud[i] = gpuRain[4 * i]
+            rain[i] = gpuRain[4 * i + 1]
+            rainNumber[i] = gpuRain[4 * i + 2]
+            evap = gpuRain[4 * i + 3]
+            q[i] += evap
+          } else if (this.rainFormation) {
+            evap = rain2m ? rain2mProcesses(q, cloud, rain, rainNumber, i, theta[i] * exner, p, rhoZ, dt, this.rainBreakup, evaporate)
+              : rainProcesses(q, cloud, rain, i, theta[i] * exner, p, rhoZ, dt, intercept, evaporate)
+          }
           // Evaporation takes exactly L/cp per unit mass from the air (no strength multiplier): energy is conserved.
           if (evap > 0) { const cool = LV / CP / exner * evap; mark = theta[i]; theta[i] -= cool; cold[i] += cool; if (budget) { bEvap![i] += theta[i] - mark; given += theta[i] - mark } }
           // Ice: rain freezes (Bigg into graupel, below -38 °C at once), crystals nucleate and grow by deposition (at the

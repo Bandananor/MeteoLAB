@@ -1,6 +1,6 @@
 // A model step with the GPU (Э3 steps 5-6): the same step as AtmosphereModel.step, its parts split between the CPU and
 // GpuDynamics — the sedimentation and the transport with the pressure in the stages on the GPU, the physics on the CPU,
-// then the turbulence, the surface friction and the projection on the GPU again. Two round trips a step.
+// then turbulence, surface friction and projection on the GPU. Warm rain adds one round trip in 2M.
 // Used by the worker (simulation.worker.ts) and the check (tests/bench/gpucheck.ts).
 import type { AtmosphereModel } from '../core/model'
 import type { GpuDynamics } from './dynamics'
@@ -28,7 +28,18 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
     return { waitMs, failed: g.errors[0] ?? 'no result' }
   }
   m.setCarried(first.fields); m.landed(falls, first.ground)
-  m.physicsStep(dt)
+  m.finishTransport(dt)
+  let ready = false
+  if (m.rain2m() && m.rainFormation && m.gpuRainResult) {
+    t0 = performance.now()
+    try { ready = await g.warmRain(m, dt) } catch (e) { g.errors.push(String(e)) }
+    waitMs += performance.now() - t0
+  }
+  m.runPhysics(dt, ready && !g.errors.length)
+  if (g.errors.length) {
+    m.finishStep(dt)
+    return { waitMs, failed: g.errors[0] }
+  }
   if (!m.gpuMixing()) { m.finishStep(dt); return { waitMs, failed: null } }
   t0 = performance.now()
   const second = await g.mix(fields, m.mixingInputs(dt), dt).catch((e: unknown) => { g.errors.push(String(e)); return null })

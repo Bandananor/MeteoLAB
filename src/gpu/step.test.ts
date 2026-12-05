@@ -4,6 +4,28 @@ import { SUMMER_DAY } from '../core/fixtures'
 import type { GpuDynamics } from './dynamics'
 import { gpuStep } from './step'
 
+it('resumes physics once after a failed warm rain dispatch', async () => {
+  const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
+  const m = new AtmosphereModel({ ...SUMMER_DAY, moments: 2, transport: 'weno' }, grid)
+  m.rain.fill(.001)
+  m.rainNumber.fill(3000)
+  m.q.fill(.001)
+  const finish = vi.spyOn(m, 'finishTransport')
+  const physics = vi.spyOn(m, 'runPhysics')
+  const gpu: Pick<GpuDynamics, 'errors' | 'step' | 'warmRain'> = {
+    errors: [],
+    async step(fields, _env, _dt, _timed, falls = []) {
+      return { fields: fields.map(f => f.q.slice()), ground: falls.map(() => new Float32Array(grid.layer)), gpuMs: 0 }
+    },
+    async warmRain() { throw new Error('rain dispatch failed') },
+  }
+  const result = await gpuStep(m, gpu as GpuDynamics, DT)
+  expect(result.failed).toContain('rain dispatch failed')
+  expect(finish).toHaveBeenCalledTimes(1)
+  expect(physics).toHaveBeenCalledExactlyOnceWith(DT, false)
+  expect(m.water.rainEvaporated).toBeGreaterThan(0)
+})
+
 it.each([true, false])('falls back to CPU sedimentation exactly once with lightning %s', async lightning => {
   const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
   const make = () => {
@@ -43,7 +65,7 @@ it.each([true, false])('falls back to CPU sedimentation exactly once with lightn
 it.each(['transport', 'ground', 'mixing', 'pressure'] as const)('keeps the state finite after invalid GPU %s', async phase => {
   const grid = createGrid({ nx: 12, ny: 10, nz: 8, width: 18_000, depth: 15_000, height: 12_000 })
   const model = new AtmosphereModel({ ...SUMMER_DAY }, grid)
-  const physics = vi.spyOn(model, 'physicsStep')
+  const physics = vi.spyOn(model, 'runPhysics')
   const finish = vi.spyOn(model, 'finishStep')
   const sediment = vi.spyOn(model, 'sedimentStep')
   const carried = vi.spyOn(model, 'setCarried')

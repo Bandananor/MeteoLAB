@@ -238,7 +238,29 @@ async function checkMomentFall() {
     full.chargeGraupel = chargeError(gpu.chargeGraupel, cpu.chargeGraupel)
     full.precipCharge = relativeError(Math.abs(gpu.charge.precipitation - cpu.charge.precipitation), Math.abs(cpu.charge.precipitation))
     if (!(full.chargeGraupel < 1e-5 && full.precipCharge < 1e-5)) throw new Error('Full 2M charge step: ' + JSON.stringify(full))
-    results.push({ mixedParts, iceCharge, full })
+    const warm = () => {
+      const m = new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2, microphysics: 'warm', budget: true }, grid)
+      m.q.fill(.001)
+      m.rain.fill(.001, 0, layer * 3)
+      m.rainNumber.fill(3000, 0, layer * 3)
+      m.cloud.fill(.003, layer, layer * 2)
+      return m
+    }
+    const ref = warm(), actual = warm()
+    actual.gpuRainResult.fill(NaN)
+    ref.step(DT)
+    const warmStep = await stepWithGpu(actual, dyn, DT)
+    if (warmStep.failed || !actual.gpuRainResult.every(Number.isFinite)) throw new Error(warmStep.failed || 'Missing GPU rain')
+    const warmErrors = {}
+    for (const key of ['rain', 'rainNumber', 'q', 'theta', 'cold']) {
+      warmErrors[key] = chargeError(actual[key], ref[key])
+    }
+    warmErrors.evaporation = Math.abs(actual.water.rainEvaporated / ref.water.rainEvaporated - 1)
+    warmErrors.cooling = chargeError(actual.budget.evaporation, ref.budget.evaporation)
+    if (!(ref.water.rainEvaporated > 0 && Math.max(...Object.values(warmErrors)) < 2e-4)) {
+      throw new Error('Warm rain step: ' + JSON.stringify(warmErrors))
+    }
+    results.push({ mixedParts, iceCharge, full, warmErrors })
     return results
   } finally { read.destroy(); dyn.destroy() }
 }
