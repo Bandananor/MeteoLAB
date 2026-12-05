@@ -108,11 +108,12 @@ async function checkMomentFall() {
   const { n, layer, hz } = grid
   const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2 }, grid)
   const dyn = await GpuDynamics.create(grid, make().env)
-  const d = dyn['device'], size = 4 * (6 * n + layer)
+  const d = dyn['device'], velocityOffset = 3 * n + layer, courantOffset = velocityOffset + 4 * n
+  const size = 4 * (courantOffset + 1)
   const read = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   const results = []
   try {
-    for (const kind of ['rain', 'graupel', 'hail']) for (const dt of [.25, hz[0] / 3]) {
+    for (const kind of ['rain', 'graupel', 'hail']) for (const mode of ['near-below', 'near-above', 'many']) {
       const m = make()
       const field = m[kind], count = m[kind + 'Number'], volume = m[kind + 'Volume']
       for (let i = 0; i < n; i++) {
@@ -121,10 +122,19 @@ async function checkMomentFall() {
         count[i] = [20, 2000, 50000, 0, 500][i % 5]
         if (volume && i % 11) volume[i] = field[i] / [100, 300, 600, 850, 1000, 400, 700, 200][i % 8]
       }
+      for (let z = 0; z < grid.nz; z++) m.runTask('fall', z, DT)
+      const vt = kind === 'rain' ? m.fallSpeed : m[kind + 'Fall']
+      const vz = field.map((q, i) => {
+        const rho = m.env.rho[Math.floor(i / layer)]
+        return volume ? momentSpeed(kind === 'hail' ? HAIL_2M : GRAUPEL_2M, q, count[i], volume[i], rho, 6) : fallSpeedZ(q, count[i], rho)
+      })
+      const maxRate = vz.reduce((v, x, i) => Math.max(v, Math.max(x, vt[i]) / hz[Math.floor(i / layer)]), 0)
+      const dt = mode === 'many' ? hz[0] / 3 : .8 * (mode === 'near-below' ? .99999 : 1.00001) / maxRate
+      const cpuParts = Math.max(1, Math.ceil(dt * maxRate / .8))
       m.beginStep(dt, false)
       const fields = m.dynamicsInputs().fields
       const fall = m.fallInputs(dt).find(f => fields[f.k].q === field)
-      if (!fall.moments || (dt === .25 ? fall.parts !== 1 : fall.parts < 2)) throw new Error('Missing 2M substep coverage: ' + kind)
+      if (!fall.moments) throw new Error('Missing 2M fall: ' + kind)
       const mass = q => q.reduce((sum, x, i) => {
         const z = Math.floor(i / layer)
         return sum + x * m.env.rho[z] * hz[z]
@@ -144,15 +154,9 @@ async function checkMomentFall() {
       if (vol) enc.copyBufferToBuffer(vol, 0, read, 8 * n, 4 * n)
       else enc.clearBuffer(read, 8 * n, 4 * n)
       enc.copyBufferToBuffer(dyn['ground'], 0, read, 12 * n, 4 * layer)
-      const speeds = [dyn['fallBuffers'][0], ...dyn['momentSpeeds'][0]]
-      speeds.forEach((buffer, k) => enc.copyBufferToBuffer(buffer, 0, read, 4 * ((3 + k) * n + layer), 4 * n))
+      enc.copyBufferToBuffer(dyn['momentSpeeds'], 0, read, 4 * velocityOffset, 16 * n)
+      enc.copyBufferToBuffer(dyn['maxCourant'], 0, read, 4 * courantOffset, 4)
       d.queue.submit([enc.finish()])
-      // Generate references separately: the production GPU path skips number speeds and stores no Z speeds.
-      for (let z = 0; z < grid.nz; z++) m.runTask('fall', z, dt)
-      const vz = field.map((q, i) => {
-        const rho = m.env.rho[Math.floor(i / layer)]
-        return volume ? momentSpeed(kind === 'hail' ? HAIL_2M : GRAUPEL_2M, q, count[i], volume[i], rho, 6) : fallSpeedZ(q, count[i], rho)
-      })
       m['sedimentMoments'](dt)
       await read.mapAsync(GPUMapMode.READ)
       const data = new Float32Array(read.getMappedRange().slice(0))
@@ -161,19 +165,24 @@ async function checkMomentFall() {
       const qOut = data.subarray(0, n), drops = data.subarray(n, 2 * n), ground = data.subarray(3 * n, 3 * n + layer)
       const water = Math.abs(mass(qOut) + ground.reduce((s, x) => s + x, 0) - before) / before
       const error = (a, b) => relativeError(a.reduce((v, x, i) => Math.max(v, Math.abs(x - b[i])), 0), Math.max(...b))
-      const row = { kind, parts: fall.parts, mass: error(qOut, field), number: error(drops, count),
+      const courant = data[courantOffset]
+      const parts = Math.max(1, Math.ceil(Math.fround(courant / Math.fround(.8))))
+      if (parts !== cpuParts || (mode === 'many' && parts < 2)) {
+        throw new Error(`${kind} ${mode}: WebGPU CFL ${courant} used ${parts} substeps, CPU used ${cpuParts}`)
+      }
+      const row = { kind, mode, parts, courant, mass: error(qOut, field), number: error(drops, count),
         volume: volume ? error(data.subarray(2 * n, 3 * n), volume) : 0, ground: error(ground, m.precipitation), water }
-      row.speeds = [fall.vt, m[kind + 'FallNumber'], vz].map((ref, k) => {
-        const offset = (3 + k) * n + layer
-        const peak = ref.reduce((v, x, i) => Math.max(v, relativeError(Math.abs(data[offset + i] - x), x)), 0)
+      row.speeds = [vt, m[kind + 'FallNumber'], vz].map((ref, k) => {
+        const component = k === 2 ? 3 : k
+        const peak = ref.reduce((v, x, i) => Math.max(v, relativeError(Math.abs(data[velocityOffset + 4 * i + component] - x), x)), 0)
         if (!(peak < 1e-5)) throw new Error(`${kind} speed ${k}: ${peak}`)
         return peak
       })
       if (!(Math.max(row.mass, row.number, row.volume, row.ground) < 1e-5 && water < 2e-7)) throw new Error('Sedimentation: ' + JSON.stringify(row))
       results.push(row)
     }
-    const cpu = make(), gpu = make()
-    for (const model of [cpu, gpu]) {
+    const cpu = make(), gpu = make(), probe = make()
+    for (const model of [cpu, gpu, probe]) {
       model.rain.fill(.001, 0, layer * 3)
       model.rainNumber.fill(3000, 0, layer * 3)
       for (const kind of ['graupel', 'hail']) {
@@ -181,6 +190,24 @@ async function checkMomentFall() {
         model[kind + 'Number'].fill(kind === 'hail' ? 3 : 100, 0, layer * 4)
         model[kind + 'Volume'].fill(.0005 / (kind === 'hail' ? 800 : 350), 0, layer * 4)
       }
+    }
+    // Run all three species together before the shorter model step reuses these buffers.
+    const dt = hz[0] / 2.6
+    const fields = probe.dynamicsInputs().fields
+    const slots = fields.map((f, k) => dyn['transport'].slot(k, f.monotone))
+    fields.forEach((f, k) => d.queue.writeBuffer(slots[k].q, 0, f.q))
+    const falls = probe.fallInputs(dt).filter(f => f.moments)
+    dyn['writePhysics'](dt, null)
+    const enc = d.createCommandEncoder()
+    dyn['encodeFalls'](enc, falls, slots, dt)
+    enc.copyBufferToBuffer(dyn['maxCourant'], 0, read, 0, 4 * falls.length)
+    d.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const mixed = Array.from(new Float32Array(read.getMappedRange(0, 4 * falls.length)))
+    read.unmap()
+    const mixedParts = mixed.map(c => Math.ceil(Math.fround(c / Math.fround(.8))))
+    if (!(mixedParts[0] >= 2 && mixedParts[0] < mixedParts[1] && mixedParts[1] < mixedParts[2])) {
+      throw new Error('Expected distinct CFLs for rain, graupel and hail: ' + JSON.stringify(mixed))
     }
     cpu.step(DT)
     const step = await stepWithGpu(gpu, dyn, DT)
@@ -192,7 +219,7 @@ async function checkMomentFall() {
       full[key] = values.reduce((e, x, i) => Math.max(e, Math.abs(x - ref[i])), 0) / peak
       if (!(peak > 0 && full[key] < 5e-3)) throw new Error('Full 2M step: ' + JSON.stringify(full))
     }
-    results.push({ full })
+    results.push({ mixedParts, full })
     return results
   } finally { read.destroy(); dyn.destroy() }
 }

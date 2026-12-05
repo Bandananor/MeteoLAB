@@ -127,8 +127,8 @@ struct Drag { factor: f32, fu: f32, fv: f32, ue0: f32, ve0: f32, pad0: f32, pad1
 @group(0) @binding(15) var<storage, read_write> vt: array<f32>;
 @group(0) @binding(16) var<storage, read_write> ground: array<f32>;
 @group(0) @binding(17) var<storage, read_write> drops: array<f32>;
-@group(0) @binding(18) var<storage, read_write> vn: array<f32>;
-@group(0) @binding(19) var<storage, read_write> vz: array<f32>;
+@group(0) @binding(18) var<storage, read_write> momentVelocity: array<vec4f>;
+@group(0) @binding(19) var<storage, read_write> maxCourant: array<atomic<u32>>;
 @group(0) @binding(20) var<storage, read_write> volume: array<f32>;
 
 fn particleDensity(q: f32, vol: f32) -> f32 {
@@ -140,18 +140,29 @@ ${iceSpeedsWGSL}
 ${rainNumberWGSL}
 ${rainFallWGSL}
 
+var<workgroup> localCourant: array<f32, 256>;
+
 @compute @workgroup_size(256)
-fn prepareSpeeds(@builtin(global_invocation_id) g: vec3u) {
+fn prepareSpeeds(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
   let layer = p.nx * p.ny;
   let i = g.x;
-  if (i >= layer * p.nz) { return; }
-  let rho = lv[3u * (i / layer) + 1u].y;
-  var speeds: vec3f;
-  if (m.rhoMin > 0.0) { speeds = iceSpeeds(dst[i], drops[i], volume[i], rho); }
-  else { speeds = rainFallSpeeds(dst[i], drops[i], rho); }
-  vt[i] = speeds.x;
-  vn[i] = speeds.y;
-  vz[i] = speeds.z;
+  var courant = 0.0;
+  if (i < layer * p.nz) {
+    let level = lv[3u * (i / layer) + 1u];
+    var speeds: vec3f;
+    if (m.rhoMin > 0.0) { speeds = iceSpeeds(dst[i], drops[i], volume[i], level.y); }
+    else { speeds = rainFallSpeeds(dst[i], drops[i], level.y); }
+    momentVelocity[i] = vec4f(speeds.x, speeds.y, speeds.x, speeds.z);
+    courant = m.dt * max(speeds.x, speeds.z) / level.z;
+  }
+  localCourant[lane] = courant;
+  workgroupBarrier();
+  for (var stride = 128u; stride > 0u; stride /= 2u) {
+    if (lane < stride) { localCourant[lane] = max(localCourant[lane], localCourant[lane + stride]); }
+    workgroupBarrier();
+  }
+  // For nonnegative floats, their unsigned bit patterns have the same order.
+  if (lane == 0u && localCourant[0] > 0.0) { atomicMax(&maxCourant[m.column], bitcast<u32>(localCourant[0])); }
 }
 
 // Constant distribution factors cancel in the limiter. Ice density changes with the transported volume.
@@ -167,24 +178,32 @@ fn momentsAt(i: u32, rho: f32) -> vec4f {
   return vec4f(rho * q, rho * n, rho * n, refl);
 }
 
-// One invocation owns one column. Ascending z keeps the upper neighbour at the old time level.
+// One invocation advances its whole column through the same substeps as the other columns.
 @compute @workgroup_size(256)
 fn sedimentMoments(@builtin(global_invocation_id) g: vec3u) {
   let layer = p.nx * p.ny;
   if (g.x >= layer) { return; }
+  let courant = bitcast<f32>(atomicLoad(&maxCourant[m.column]));
+  let parts = max(1u, u32(ceil(courant / 0.8)));
+  let dt = m.dt / f32(parts);
+  for (var part = 0u; part < parts; part++) { sedimentColumn(g.x, layer, dt); }
+}
+
+// Ascending z keeps the upper neighbour at the old time level.
+fn sedimentColumn(column: u32, layer: u32, dt: f32) {
   for (var z = 0u; z < p.nz; z++) {
-    let i = z * layer + g.x;
+    let i = z * layer + column;
     let level = lv[3u * z + 1u];
     let rho = level.y;
     let old = momentsAt(i, rho);
-    let out = old * vec4f(vt[i], vn[i], vt[i], vz[i]);
+    let out = old * momentVelocity[i];
     var incoming = vec4f(0.0);
     if (z + 1u < p.nz) {
       let j = i + layer;
-      incoming = momentsAt(j, lv[3u * z + 4u].y) * vec4f(vt[j], vn[j], vt[j], vz[j]);
+      incoming = momentsAt(j, lv[3u * z + 4u].y) * momentVelocity[j];
     }
-    if (z == 0u) { ground[m.column * layer + g.x] += m.dt * out.x; }
-    let delta = m.dt * (incoming - out) / level.z;
+    if (z == 0u) { ground[m.column * layer + column] += dt * out.x; }
+    let delta = dt * (incoming - out) / level.z;
     let q = dst[i] + delta.x / rho;
     let n = drops[i] + delta.y / rho;
     let carried = drops[i] + delta.z / rho;
@@ -195,8 +214,8 @@ fn sedimentMoments(@builtin(global_invocation_id) g: vec3u) {
     let wet = q > select(f32(${RAIN_MIN}), f32(${ICE2M_MIN}), icy);
     if (icy) {
       var above = 0.0;
-      if (z + 1u < p.nz) { above = lv[3u * z + 4u].y * volume[i + layer] * vt[i + layer]; }
-      let vol = volume[i] + m.dt * (above - rho * volume[i] * vt[i]) / (rho * level.z);
+      if (z + 1u < p.nz) { above = lv[3u * z + 4u].y * volume[i + layer] * momentVelocity[i + layer].x; }
+      let vol = volume[i] + dt * (above - rho * volume[i] * momentVelocity[i].x) / (rho * level.z);
       volume[i] = select(0.0, vol, wet);
       size /= particleDensity(q, vol);
     }
@@ -296,16 +315,16 @@ const USES: Record<Kernel, number[]> = {
 }
 type PhysKernel = 'sediment' | 'prepareSpeeds' | 'sedimentMoments' | 'copyBack' | 'viscosity' | 'mix' | 'surface'
 const PHYS_USES: Record<PhysKernel, number[]> = {
-  prepareSpeeds: [0, 1, 9, 13, 15, 17, 18, 19, 20],
-  sedimentMoments: [0, 1, 9, 13, 15, 16, 17, 18, 19, 20],
+  prepareSpeeds: [0, 1, 9, 13, 17, 18, 19, 20],
+  sedimentMoments: [0, 1, 9, 13, 16, 17, 18, 19, 20],
   sediment: [0, 1, 9, 10, 11, 15, 16], copyBack: [0, 11, 13], viscosity: [0, 1, 2, 3, 4, 5, 6, 7, 8], mix: [0, 1, 8, 9, 10, 11, 12], surface: [0, 2, 3, 4, 14],
 }
 
 /** A falling field for the GPU's sedimentation (model.ts fallInputs): its index among the fields, fall speed, sub-steps. */
-export interface DynamicsFall {
-  k: number; vt: Float32Array; parts: number
-  moments?: { number: number; ice?: IceClass & { volume: number } }
-}
+export type DynamicsFall = { k: number } & (
+  { vt: Float32Array; parts: number; moments?: undefined } |
+  { moments: { number: number; ice?: IceClass & { volume: number } } }
+)
 
 /** What the GPU's turbulence, friction and projection need (model.ts mixingInputs). */
 export interface MixingInputs {
@@ -356,7 +375,8 @@ export class GpuDynamics {
   private readonly cond: GPUBuffer; private readonly dragParams: GPUBuffer
   private ground: GPUBuffer | null = null; private groundRead: GPUBuffer | null = null
   private readonly fallBuffers: GPUBuffer[] = []; private readonly fallParams: GPUBuffer[] = []
-  private readonly momentSpeeds: GPUBuffer[][] = []
+  private momentSpeeds?: GPUBuffer
+  private maxCourant?: GPUBuffer
   private readonly mixParams: GPUBuffer[] = []; private readonly mixBases: GPUBuffer[] = []
   private slots: Slot[] = []; private thetaIndex = -1
 
@@ -431,15 +451,30 @@ export class GpuDynamics {
       this.groundRead = d.createBuffer({ size: 4 * layer * falls.length, usage: MAP_READ | COPY_DST })
     }
     enc.clearBuffer(this.ground, 0, 4 * layer * falls.length)
+    if (falls.some(f => f.moments)) {
+      this.momentSpeeds ??= d.createBuffer({ size: 16 * n, usage: STORAGE | COPY_SRC })
+      const bytes = 4 * falls.length
+      if (!this.maxCourant || this.maxCourant.size < bytes) {
+        this.maxCourant?.destroy()
+        this.maxCourant = d.createBuffer({ size: bytes, usage: STORAGE | COPY_SRC | COPY_DST })
+      }
+      enc.clearBuffer(this.maxCourant, 0, bytes)
+    }
     falls.forEach((f, j) => {
-      if (!this.fallBuffers[j]) { this.fallBuffers[j] = d.createBuffer({ size: 4 * n, usage: STORAGE | COPY_DST | COPY_SRC }); this.fallParams[j] = d.createBuffer({ size: 48, usage: UNIFORM | COPY_DST }) }
-      const raw = new ArrayBuffer(48); new Float32Array(raw, 0, 2).set([0, dt / f.parts]); new Uint32Array(raw, 8, 1)[0] = j
+      this.fallParams[j] ??= d.createBuffer({ size: 48, usage: UNIFORM | COPY_DST })
+      const raw = new ArrayBuffer(48)
+      new Float32Array(raw, 0, 2).set([0, f.moments ? dt : dt / f.parts])
+      new Uint32Array(raw, 8, 1)[0] = j
       const ice = f.moments?.ice
       if (ice) {
         if (ice.alpha !== 0 && ice.alpha !== 1) throw new Error('Unsupported WebGPU ice distribution shape')
         new Float32Array(raw, 12, 6).set([ice.rhoMin, ice.rhoMax, ice.rhoNone, ice.alpha,
           meanVolumeOf(ice, 0, 1, 1), meanVolumeOf(ice, 1, 1, 1)])
-      } else if (!f.moments) d.queue.writeBuffer(this.fallBuffers[j], 0, f.vt)
+      }
+      if (!f.moments) {
+        this.fallBuffers[j] ??= d.createBuffer({ size: 4 * n, usage: STORAGE | COPY_DST })
+        d.queue.writeBuffer(this.fallBuffers[j], 0, f.vt)
+      }
       d.queue.writeBuffer(this.fallParams[j], 0, raw)
     })
     const pass = enc.beginComputePass()
@@ -447,13 +482,12 @@ export class GpuDynamics {
       const q = slots[f.k].q
       if (f.moments) {
         const { number, ice } = f.moments
-        const speeds = this.momentSpeeds[j] ??= [0, 1].map(() => d.createBuffer({ size: 4 * n, usage: STORAGE | COPY_DST | COPY_SRC }))
         const buffers = { 0: this.physParams, 1: this.physLevels, 9: this.fallParams[j],
-          13: q, 15: this.fallBuffers[j], 16: this.ground!, 17: slots[number].q, 18: speeds[0], 19: speeds[1],
+          13: q, 16: this.ground!, 17: slots[number].q, 18: this.momentSpeeds!, 19: this.maxCourant!,
           20: ice ? slots[ice.volume].q : this.scratch }
         this.physDispatch(pass, 'prepareSpeeds', this.physGroup('prepareSpeeds', buffers), n)
         const group = this.physGroup('sedimentMoments', buffers)
-        for (let part = 0; part < f.parts; part++) this.physDispatch(pass, 'sedimentMoments', group, layer)
+        this.physDispatch(pass, 'sedimentMoments', group, layer)
         return
       }
       const fall = this.physGroup('sediment', { 0: this.physParams, 1: this.physLevels, 9: this.fallParams[j], 10: q, 11: this.scratch, 15: this.fallBuffers[j], 16: this.ground! })

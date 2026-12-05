@@ -1053,31 +1053,21 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /**
-   * The sedimentation of this step for the GPU: each falling field (its index in dynamicsInputs()), its fall speed, its
-   * sub-steps (as sediment()) and whether it lands in the rain gauge (water) or only carries charge to the ground.
+   * The falling fields for WebGPU, with CPU speeds and substeps for single fields.
+   * For coupled moments, WebGPU computes both from the fields before sedimentation.
    */
   fallInputs(dt: number) {
     const carried = this.carried(), index = (f: Float32Array) => carried.findIndex(c => c.field === f)
     const list = [...this.sedimented().map(([f, vt]) => ({ k: index(f), vt, deposit: true })), ...(this.electrified() ? this.chargeFalls().map(([f, vt]) => ({ k: index(f), vt, deposit: false })) : [])]
     const falls = list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
-    if (!this.rain2m() && !this.ice2m()) return falls
-    const { nz, layer, hz } = this.grid
-    const moment = (q: Float32Array, num: Float32Array, vt: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => {
-      let courant = 0
-      for (let z = 0; z < nz; z++) for (let i = z * layer; i < (z + 1) * layer; i++) {
-        const rho = this.env.rho[z]
-        // Match the CPU solver's Float32 scratch precision at CFL boundaries.
-        const vz = Math.fround(ice ? momentSpeed(ice.c, q[i], num[i], ice.vol[i], rho, 6) : fallSpeedZ(q[i], num[i], rho))
-        courant = Math.max(courant, dt * vz / hz[z], dt * vt[i] / hz[z])
-      }
-      return { k: index(q), vt, deposit: true, parts: Math.max(1, Math.ceil(courant / .8)),
-        moments: { number: index(num), ice: ice && { volume: index(ice.vol), ...ice.c } } }
-    }
+    const moment = (q: Float32Array, num: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => ({
+      k: index(q), deposit: true, moments: { number: index(num), ice: ice && { volume: index(ice.vol), ...ice.c } },
+    })
     const coupled = []
-    if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber, this.fallSpeed))
+    if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber))
     if (this.ice2m()) {
-      coupled.push(moment(this.graupel, this.graupelNumber, this.graupelFall, { c: GRAUPEL_2M, vol: this.graupelVolume }))
-      coupled.push(moment(this.hail, this.hailNumber, this.hailFall, { c: HAIL_2M, vol: this.hailVolume }))
+      coupled.push(moment(this.graupel, this.graupelNumber, { c: GRAUPEL_2M, vol: this.graupelVolume }))
+      coupled.push(moment(this.hail, this.hailNumber, { c: HAIL_2M, vol: this.hailVolume }))
     }
     return [...coupled, ...falls]
   }
