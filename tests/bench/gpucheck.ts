@@ -11,6 +11,7 @@ import { GpuElliptic } from '../../src/gpu/elliptic'
 import { GpuDynamics } from '../../src/gpu/dynamics'
 import { rainFallWGSL, rainNumberWGSL, rainProcessesWGSL } from '../../src/gpu/rain2m'
 import { boundedNumber, fallSpeeds, fallSpeedZ, rain2mProcesses } from '../../src/core/rain2m'
+import { GRAUPEL_2M, HAIL_2M, momentSpeed } from '../../src/core/ice2m'
 import { NUDGE, startOf } from '../../src/core/model'
 import { ZONE_DEPTH, zoneShape } from '../../src/core/zones'
 
@@ -146,7 +147,13 @@ async function checkMomentFall() {
       const speeds = [dyn['fallBuffers'][0], ...dyn['momentSpeeds'][0]]
       speeds.forEach((buffer, k) => enc.copyBufferToBuffer(buffer, 0, read, 4 * ((3 + k) * n + layer), 4 * n))
       d.queue.submit([enc.finish()])
-      m.sedimentMoments(dt)
+      // Generate references separately: the production GPU path skips number speeds and stores no Z speeds.
+      for (let z = 0; z < grid.nz; z++) m.runTask('fall', z, dt)
+      const vz = field.map((q, i) => {
+        const rho = m.env.rho[Math.floor(i / layer)]
+        return volume ? momentSpeed(kind === 'hail' ? HAIL_2M : GRAUPEL_2M, q, count[i], volume[i], rho, 6) : fallSpeedZ(q, count[i], rho)
+      })
+      m['sedimentMoments'](dt)
       await read.mapAsync(GPUMapMode.READ)
       const data = new Float32Array(read.getMappedRange().slice(0))
       read.unmap()
@@ -156,7 +163,7 @@ async function checkMomentFall() {
       const error = (a, b) => relativeError(a.reduce((v, x, i) => Math.max(v, Math.abs(x - b[i])), 0), Math.max(...b))
       const row = { kind, parts: fall.parts, mass: error(qOut, field), number: error(drops, count),
         volume: volume ? error(data.subarray(2 * n, 3 * n), volume) : 0, ground: error(ground, m.precipitation), water }
-      row.speeds = [fall.vt, fall.moments.vn, fall.moments.vz].map((ref, k) => {
+      row.speeds = [fall.vt, m[kind + 'FallNumber'], vz].map((ref, k) => {
         const offset = (3 + k) * n + layer
         const peak = ref.reduce((v, x, i) => Math.max(v, relativeError(Math.abs(data[offset + i] - x), x)), 0)
         if (!(peak < 1e-5)) throw new Error(`${kind} speed ${k}: ${peak}`)

@@ -946,13 +946,19 @@ export class AtmosphereModel implements TaskModel {
   beginStep(dt: number, sediment = true) {
     const { nz } = this.grid
     this.updateGround(); this.updateShade()
-    this.runner.run('fall', nz, dt)
+    this.runner.run(sediment ? 'fall' : 'fallGpu', nz, dt)
     if (this.withIce()) this.collectHail(dt)
     if (sediment) { this.sedimentMoments(dt); this.sedimentStep(dt) }
   }
 
-  /** CPU path, also used after an unsuccessful GPU transport. */
-  sedimentMoments(dt: number) {
+  /** A failed dispatch left the original fields intact. Rebuild skipped speeds without collecting hail twice. */
+  recoverSedimentation(dt: number) {
+    if (this.rain2m() || this.ice2m()) this.runner.run('fall', this.grid.nz, dt)
+    this.sedimentMoments(dt)
+    this.sedimentStep(dt)
+  }
+
+  private sedimentMoments(dt: number) {
     if (this.rain2m()) this.sedimentRain2m(dt)
     if (this.ice2m()) { this.sedimentIce2m(dt, GRAUPEL_2M, this.graupel, this.graupelNumber, this.graupelVolume, this.graupelFall, this.graupelFallNumber); this.sedimentIce2m(dt, HAIL_2M, this.hail, this.hailNumber, this.hailVolume, this.hailFall, this.hailFallNumber) }
   }
@@ -1055,29 +1061,27 @@ export class AtmosphereModel implements TaskModel {
     const list = [...this.sedimented().map(([f, vt]) => ({ k: index(f), vt, deposit: true })), ...(this.electrified() ? this.chargeFalls().map(([f, vt]) => ({ k: index(f), vt, deposit: false })) : [])]
     const falls = list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
     if (!this.rain2m() && !this.ice2m()) return falls
-    const { n, nz, layer, hz } = this.grid
-    const moment = (q: Float32Array, num: Float32Array, vt: Float32Array, vn: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => {
-      let vz = this.momentZGpu.get(q)
-      if (!vz) { vz = new Float32Array(n); this.momentZGpu.set(q, vz) }
+    const { nz, layer, hz } = this.grid
+    const moment = (q: Float32Array, num: Float32Array, vt: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => {
       let courant = 0
       for (let z = 0; z < nz; z++) for (let i = z * layer; i < (z + 1) * layer; i++) {
         const rho = this.env.rho[z]
-        vz[i] = ice ? momentSpeed(ice.c, q[i], num[i], ice.vol[i], rho, 6) : fallSpeedZ(q[i], num[i], rho)
-        courant = Math.max(courant, dt * vz[i] / hz[z], dt * vt[i] / hz[z])
+        // Match the CPU solver's Float32 scratch precision at CFL boundaries.
+        const vz = Math.fround(ice ? momentSpeed(ice.c, q[i], num[i], ice.vol[i], rho, 6) : fallSpeedZ(q[i], num[i], rho))
+        courant = Math.max(courant, dt * vz / hz[z], dt * vt[i] / hz[z])
       }
       return { k: index(q), vt, deposit: true, parts: Math.max(1, Math.ceil(courant / .8)),
-        moments: { number: index(num), vn, vz, ice: ice && { volume: index(ice.vol), ...ice.c } } }
+        moments: { number: index(num), ice: ice && { volume: index(ice.vol), ...ice.c } } }
     }
     const coupled = []
-    if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber, this.fallSpeed, this.rainFallNumber))
+    if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber, this.fallSpeed))
     if (this.ice2m()) {
-      coupled.push(moment(this.graupel, this.graupelNumber, this.graupelFall, this.graupelFallNumber, { c: GRAUPEL_2M, vol: this.graupelVolume }))
-      coupled.push(moment(this.hail, this.hailNumber, this.hailFall, this.hailFallNumber, { c: HAIL_2M, vol: this.hailVolume }))
+      coupled.push(moment(this.graupel, this.graupelNumber, this.graupelFall, { c: GRAUPEL_2M, vol: this.graupelVolume }))
+      coupled.push(moment(this.hail, this.hailNumber, this.hailFall, { c: HAIL_2M, vol: this.hailVolume }))
     }
     return [...coupled, ...falls]
   }
 
-  private readonly momentZGpu = new WeakMap<Float32Array, Float32Array>()
 
   /** What fell through the ground in the GPU's sedimentation (per fall of fallInputs, per column: rho0 q Vt dt summed). */
   landed(falls: readonly { deposit: boolean }[], ground: readonly ArrayLike<number>[]) {
@@ -1299,15 +1303,29 @@ export class AtmosphereModel implements TaskModel {
   runTask(phase: Phase, k: number, dt: number) {
     const { nz, layer } = this.grid
     switch (phase) {
+      case 'fallGpu':
       case 'fall': {
-        const rho = this.env.rho, intercept = this.rainIntercept
-        for (let i = k * layer, end = i + layer; i < end; i++) { this.fallSpeed[i] = fallSpeed(this.rain[i], rho[k], rho[0], intercept === 'fixed' || !(this.rain[i] > 0) ? N0_MP : interceptOf(intercept, this.rain[i], rho[k])); this.snowFall[i] = snowFallSpeed(this.snow[i], rho[k], rho[0]); this.graupelFall[i] = graupelFallSpeed(this.graupel[i], rho[k]); this.hailFall[i] = hailFallSpeed(this.hail[i], rho[k]) }
-        // Two-moment rain: its mass- and number-weighted speeds from both moments (rain2m.ts).
-        if (this.rain2m()) for (let i = k * layer, end = i + layer; i < end; i++) { const [m, nn] = fallSpeeds(this.rain[i], this.rainNumber[i], rho[k]); this.fallSpeed[i] = m; this.rainFallNumber[i] = nn }
-        // Two-moment graupel and hail: mass- and number-weighted speeds from the moments and the density (ice2m.ts).
-        if (this.ice2m()) for (let i = k * layer, end = i + layer; i < end; i++) {
-          this.graupelFall[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 3); this.graupelFallNumber[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 0)
-          this.hailFall[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 3); this.hailFallNumber[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 0)
+        const rho = this.env.rho, intercept = this.rainIntercept, numbers = phase === 'fall'
+        const rain2m = this.rain2m(), ice2m = this.ice2m()
+        for (let i = k * layer, end = i + layer; i < end; i++) {
+          this.snowFall[i] = snowFallSpeed(this.snow[i], rho[k], rho[0])
+          if (!rain2m) this.fallSpeed[i] = fallSpeed(this.rain[i], rho[k], rho[0], intercept === 'fixed' || !(this.rain[i] > 0) ? N0_MP : interceptOf(intercept, this.rain[i], rho[k]))
+          else if (!numbers) this.fallSpeed[i] = fallSpeeds(this.rain[i], this.rainNumber[i], rho[k], true)
+          else {
+            const [mass, number] = fallSpeeds(this.rain[i], this.rainNumber[i], rho[k])
+            this.fallSpeed[i] = mass; this.rainFallNumber[i] = number
+          }
+          if (!ice2m) {
+            this.graupelFall[i] = graupelFallSpeed(this.graupel[i], rho[k])
+            this.hailFall[i] = hailFallSpeed(this.hail[i], rho[k])
+            continue
+          }
+          this.graupelFall[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 3)
+          this.hailFall[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 3)
+          if (numbers) {
+            this.graupelFallNumber[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 0)
+            this.hailFallNumber[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 0)
+          }
         }
         if (this.electrified()) for (let i = k * layer, end = i + layer; i < end; i++) {
           const is = this.ice[i] + this.snow[i], gh = this.graupel[i] + this.hail[i]

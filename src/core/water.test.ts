@@ -12,5 +12,5 @@ describe('the domain water budget (water.ts)', () => {
     // The flows explain the reservoirs to a part in a thousand of what condensed (float32 sums, the transport's fills).
     expect(Math.abs(b.remainder - start)).toBeLessThan(1e-3 * (b.condensed + b.surface))
     expect(b.efficiency).toBeGreaterThanOrEqual(0); expect(b.efficiency).toBeLessThan(1)
-  }, 120_000)
+  })
 })

@@ -15,10 +15,18 @@ it('falls back to CPU sedimentation exactly once when 2M transport fails', async
     return m
   }
   const model = make(), cpu = make()
-  const gpu = { errors: [], step: async () => { throw new Error('lost device') } } as unknown as GpuDynamics
+  for (let z = 0; z < grid.nz; z++) cpu.runTask('fall', z, DT)
+  const skipped = [model.rainFallNumber, model.graupelFallNumber, model.hailFallNumber]
+  for (const speed of skipped) speed.fill(NaN)
+  const gpu = { errors: [], step: async () => {
+    for (const speed of skipped) expect(speed.every(Number.isNaN)).toBe(true)
+    for (const key of ['fallSpeed', 'graupelFall', 'hailFall'] as const) expect(model[key]).toEqual(cpu[key])
+    throw new Error('lost device')
+  } } as unknown as GpuDynamics
   const result = await gpuStep(model, gpu, DT)
   cpu.step(DT)
   expect(result.failed).toContain('lost device')
+  for (const speed of skipped) expect(speed.every(Number.isFinite)).toBe(true)
   expect(cpu.precipitation.some(x => x > 0)).toBe(true)
   expect(model.precipitation).toEqual(cpu.precipitation)
   expect(model.rain).toEqual(cpu.rain)

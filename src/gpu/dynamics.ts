@@ -304,7 +304,7 @@ const PHYS_USES: Record<PhysKernel, number[]> = {
 /** A falling field for the GPU's sedimentation (model.ts fallInputs): its index among the fields, fall speed, sub-steps. */
 export interface DynamicsFall {
   k: number; vt: Float32Array; parts: number
-  moments?: { number: number; vn: Float32Array; vz: Float32Array; ice?: IceClass & { volume: number } }
+  moments?: { number: number; ice?: IceClass & { volume: number } }
 }
 
 /** What the GPU's turbulence, friction and projection need (model.ts mixingInputs). */

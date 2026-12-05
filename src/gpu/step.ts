@@ -24,8 +24,7 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
     g.errors.push('non-finite GPU transport result')
   }
   if (!first || g.errors.length) {
-    m.sedimentMoments(dt)
-    m.sedimentStep(dt); m.dynamics(dt); m.endStep(dt)
+    m.recoverSedimentation(dt); m.dynamics(dt); m.endStep(dt)
     return { waitMs, failed: g.errors[0] ?? 'no result' }
   }
   m.setCarried(first.fields); m.landed(falls, first.ground)

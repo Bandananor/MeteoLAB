@@ -54,10 +54,13 @@ export function boundedNumber(q: number, n: number, rho: number) {
  * Mass- and number-weighted fall speeds (m/s) of rain q with number n at density rho: rhovt 10 (1 - (1 + 516.575 Dn)^-(α+k)),
  * k = 4 and 1 (sediment1d's vtxbar; k = 7 for the reflectivity: fallSpeedZ). rhovt = sqrt(rho00 / rho).
  */
-export function fallSpeeds(q: number, n: number, rho: number): [number, number] {
-  if (!(q > RAIN_MIN) || !(n > NUMBER_MIN)) return [0, 0]
+export function fallSpeeds(q: number, n: number, rho: number): [number, number]
+export function fallSpeeds(q: number, n: number, rho: number, massOnly: true): number
+export function fallSpeeds(q: number, n: number, rho: number, massOnly = false): [number, number] | number {
+  if (!(q > RAIN_MIN) || !(n > NUMBER_MIN)) return massOnly ? 0 : [0, 0]
   const dn = dnOf(meanVolume(q, n)), r = Math.sqrt(RHO_00 / Math.max(.05, rho)), x = 1 + VT_B * dn
-  return [r * VT_A * (1 - x ** -4), r * VT_A * (1 - x ** -1)]
+  const mass = r * VT_A * (1 - x ** -4)
+  return massOnly ? mass : [mass, r * VT_A * (1 - x ** -1)]
 }
 
 /** The reflectivity-weighted fall speed (m/s), for the size-sorting limiter of the sedimentation. */
