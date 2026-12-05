@@ -106,7 +106,7 @@ if (params.has('report')) await fetch('/__gpucheck', { method: 'POST', body: JSO
 async function checkMomentFall() {
   const grid = createGrid({ nx: 12, ny: 10, nz: 16, width: 18000, depth: 15000, height: 12000 })
   const { n, layer, hz } = grid
-  const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2, lightning: false }, grid)
+  const make = (lightning = false) => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2, lightning }, grid)
   const dyn = await GpuDynamics.create(grid, make().env)
   const d = dyn['device'], velocityOffset = 3 * n + layer, courantOffset = velocityOffset + 4 * n
   const size = 4 * (courantOffset + 1)
@@ -181,10 +181,11 @@ async function checkMomentFall() {
       if (!(Math.max(row.mass, row.number, row.volume, row.ground) < 1e-5 && water < 2e-7)) throw new Error('Sedimentation: ' + JSON.stringify(row))
       results.push(row)
     }
-    const cpu = make(), gpu = make(), probe = make()
+    const cpu = make(true), gpu = make(true), probe = make(true)
     for (const model of [cpu, gpu, probe]) {
       model.rain.fill(.001, 0, layer * 3)
       model.rainNumber.fill(3000, 0, layer * 3)
+      for (let i = 0; i < layer * 4; i++) model.chargeGraupel[i] = i % 3 === 0 ? -1e-13 : 2e-13
       for (const kind of ['graupel', 'hail']) {
         model[kind].fill(.0005, 0, layer * 4)
         model[kind + 'Number'].fill(kind === 'hail' ? 3 : 100, 0, layer * 4)
@@ -196,18 +197,33 @@ async function checkMomentFall() {
     const fields = probe.dynamicsInputs().fields
     const slots = fields.map((f, k) => dyn['transport'].slot(k, f.monotone))
     fields.forEach((f, k) => d.queue.writeBuffer(slots[k].q, 0, f.q))
-    const falls = probe.fallInputs(dt).filter(f => f.moments)
+    const falls = probe.fallInputs(dt).filter(f => f.moments || f.iceCharge)
+    const chargeIndex = falls.findIndex(f => f.iceCharge)
     dyn['writePhysics'](dt, null)
     const enc = d.createCommandEncoder()
     dyn['encodeFalls'](enc, falls, slots, dt)
     enc.copyBufferToBuffer(dyn['maxCourant'], 0, read, 0, 4 * falls.length)
+    enc.copyBufferToBuffer(slots[falls[chargeIndex].k].q, 0, read, 4 * falls.length, 4 * n)
+    enc.copyBufferToBuffer(dyn['ground'], 4 * layer * chargeIndex, read, 4 * (falls.length + n), 4 * layer)
     d.queue.submit([enc.finish()])
     await read.mapAsync(GPUMapMode.READ)
-    const mixed = Array.from(new Float32Array(read.getMappedRange(0, 4 * falls.length)))
+    const data = new Float32Array(read.getMappedRange().slice(0))
     read.unmap()
-    const mixedParts = mixed.map(c => Math.ceil(Math.fround(c / Math.fround(.8))))
+    const mixed = data.subarray(0, falls.length)
+    const mixedParts = Array.from(mixed, c => Math.ceil(Math.fround(c / Math.fround(.8))))
     if (!(mixedParts[0] >= 2 && mixedParts[0] < mixedParts[1] && mixedParts[1] < mixedParts[2])) {
       throw new Error('Expected distinct CFLs for rain, graupel and hail: ' + JSON.stringify(mixed))
+    }
+    probe.beginStep(dt)
+    const charge = data.subarray(falls.length, falls.length + n)
+    const landed = data.subarray(falls.length + n, falls.length + n + layer)
+    const flux = landed.reduce((sum, x) => sum + x, 0) * grid.dx * grid.dy
+    const chargeError = (values, ref) => values.reduce((max, x, i) => Math.max(max, Math.abs(x - ref[i])), 0)
+      / ref.reduce((max, x) => Math.max(max, Math.abs(x)), 0)
+    const iceCharge = { parts: mixedParts[chargeIndex], field: chargeError(charge, probe.chargeGraupel),
+      ground: relativeError(Math.abs(flux - probe.charge.precipitation), Math.abs(probe.charge.precipitation)) }
+    if (!(iceCharge.parts > 1 && iceCharge.field < 1e-5 && iceCharge.ground < 1e-5)) {
+      throw new Error('2M ice charge: ' + JSON.stringify(iceCharge))
     }
     cpu.step(DT)
     const step = await stepWithGpu(gpu, dyn, DT)
@@ -219,7 +235,10 @@ async function checkMomentFall() {
       full[key] = values.reduce((e, x, i) => Math.max(e, Math.abs(x - ref[i])), 0) / peak
       if (!(peak > 0 && full[key] < 5e-3)) throw new Error('Full 2M step: ' + JSON.stringify(full))
     }
-    results.push({ mixedParts, full })
+    full.chargeGraupel = chargeError(gpu.chargeGraupel, cpu.chargeGraupel)
+    full.precipCharge = relativeError(Math.abs(gpu.charge.precipitation - cpu.charge.precipitation), Math.abs(cpu.charge.precipitation))
+    if (!(full.chargeGraupel < 1e-5 && full.precipCharge < 1e-5)) throw new Error('Full 2M charge step: ' + JSON.stringify(full))
+    results.push({ mixedParts, iceCharge, full })
     return results
   } finally { read.destroy(); dyn.destroy() }
 }

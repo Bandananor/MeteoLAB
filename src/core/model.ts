@@ -950,7 +950,7 @@ export class AtmosphereModel implements TaskModel {
     const { nz } = this.grid
     this.updateGround(); this.updateShade()
     this.runner.run(sediment ? 'fall' : 'fallGpu', nz, dt)
-    if (this.withIce()) this.collectHail(dt, !sediment && this.ice2m() && !this.electrified())
+    if (this.withIce()) this.collectHail(dt, !sediment && this.ice2m())
     if (sediment) { this.sedimentMoments(dt); this.sedimentStep(dt) }
   }
 
@@ -1061,18 +1061,24 @@ export class AtmosphereModel implements TaskModel {
    */
   fallInputs(dt: number) {
     const carried = this.carried(), index = (f: Float32Array) => carried.findIndex(c => c.field === f)
-    const list = [...this.sedimented().map(([f, vt]) => ({ k: index(f), vt, deposit: true })), ...(this.electrified() ? this.chargeFalls().map(([f, vt]) => ({ k: index(f), vt, deposit: false })) : [])]
-    const falls = list.map(x => ({ ...x, parts: this.fallParts(carried[x.k].field, x.vt, dt) }))
+    const ice2m = this.ice2m()
+    const scalarFall = (f: Float32Array, vt: Float32Array, deposit: boolean) => ({
+      k: index(f), vt, deposit, parts: this.fallParts(f, vt, dt),
+    })
+    const falls = this.sedimented().map(([f, vt]) => scalarFall(f, vt, true))
     const moment = (q: Float32Array, num: Float32Array, ice?: { c: IceClass; vol: Float32Array }) => ({
       k: index(q), deposit: true, moments: { number: index(num), ice: ice && { volume: index(ice.vol), ...ice.c } },
     })
     const coupled = []
     if (this.rain2m()) coupled.push(moment(this.rain, this.rainNumber))
-    if (this.ice2m()) {
+    if (ice2m) {
       coupled.push(moment(this.graupel, this.graupelNumber, { c: GRAUPEL_2M, vol: this.graupelVolume }))
       coupled.push(moment(this.hail, this.hailNumber, { c: HAIL_2M, vol: this.hailVolume }))
     }
-    return [...coupled, ...falls]
+    const charges = this.electrified() ? this.chargeFalls().map(([f, vt]) => (
+      ice2m && f === this.chargeGraupel ? { k: index(f), deposit: false, iceCharge: true as const } : scalarFall(f, vt, false)
+    )) : []
+    return [...coupled, ...falls, ...charges]
   }
 
 
@@ -1300,7 +1306,6 @@ export class AtmosphereModel implements TaskModel {
       case 'fall': {
         const rho = this.env.rho, intercept = this.rainIntercept, numbers = phase === 'fall'
         const rain2m = this.rain2m(), ice2m = this.ice2m(), electric = this.electrified()
-        const iceMassSpeeds = numbers || electric
         for (let i = k * layer, end = i + layer; i < end; i++) {
           this.snowFall[i] = snowFallSpeed(this.snow[i], rho[k], rho[0])
           if (!rain2m) this.fallSpeed[i] = fallSpeed(this.rain[i], rho[k], rho[0], intercept === 'fixed' || !(this.rain[i] > 0) ? N0_MP : interceptOf(intercept, this.rain[i], rho[k]))
@@ -1314,11 +1319,9 @@ export class AtmosphereModel implements TaskModel {
             this.hailFall[i] = hailFallSpeed(this.hail[i], rho[k])
             continue
           }
-          if (iceMassSpeeds) {
+          if (numbers) {
             this.graupelFall[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 3)
             this.hailFall[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 3)
-          }
-          if (numbers) {
             this.graupelFallNumber[i] = momentSpeed(GRAUPEL_2M, this.graupel[i], this.graupelNumber[i], this.graupelVolume[i], rho[k], 0)
             this.hailFallNumber[i] = momentSpeed(HAIL_2M, this.hail[i], this.hailNumber[i], this.hailVolume[i], rho[k], 0)
           }
@@ -1326,7 +1329,9 @@ export class AtmosphereModel implements TaskModel {
         if (electric) for (let i = k * layer, end = i + layer; i < end; i++) {
           const is = this.ice[i] + this.snow[i], gh = this.graupel[i] + this.hail[i]
           this.chargeFallIce[i] = is > 0 ? this.snow[i] * this.snowFall[i] / is : 0
-          this.chargeFallGraupel[i] = gh > 0 ? (this.graupel[i] * this.graupelFall[i] + this.hail[i] * this.hailFall[i]) / gh : 0
+          if (numbers || !ice2m) {
+            this.chargeFallGraupel[i] = gh > 0 ? (this.graupel[i] * this.graupelFall[i] + this.hail[i] * this.hailFall[i]) / gh : 0
+          }
         }
         break
       }

@@ -12,20 +12,16 @@ it.each([true, false])('falls back to CPU sedimentation exactly once with lightn
     m.rainNumber.fill(3000)
     m.graupel.fill(.0005); m.graupelNumber.fill(100); m.graupelVolume.fill(.0005 / 350)
     m.hail.fill(.0005); m.hailNumber.fill(3); m.hailVolume.fill(.0005 / 800)
+    m.chargeGraupel.fill(2e-13)
     return m
   }
   const model = make(), cpu = make()
   for (let z = 0; z < grid.nz; z++) cpu.runTask('fall', z, DT)
-  const skipped = [model.rainFallNumber, model.graupelFallNumber, model.hailFallNumber]
-  if (!lightning) skipped.push(model.graupelFall, model.hailFall)
+  const skipped = [model.rainFallNumber, model.graupelFallNumber, model.hailFallNumber, model.graupelFall, model.hailFall]
   for (const speed of skipped) speed.fill(NaN)
   const gpu = { errors: [], step: async () => {
     for (const speed of skipped) expect(speed.every(Number.isNaN)).toBe(true)
     expect(model.fallSpeed).toEqual(cpu.fallSpeed)
-    if (lightning) {
-      expect(model.graupelFall).toEqual(cpu.graupelFall)
-      expect(model.hailFall).toEqual(cpu.hailFall)
-    }
     throw new Error('lost device')
   } } as unknown as GpuDynamics
   const result = await gpuStep(model, gpu, DT)
@@ -36,6 +32,9 @@ it.each([true, false])('falls back to CPU sedimentation exactly once with lightn
   expect(model.precipitation).toEqual(cpu.precipitation)
   expect(model.rain).toEqual(cpu.rain)
   expect(model.rainNumber).toEqual(cpu.rainNumber)
+  expect(model.chargeGraupel).toEqual(cpu.chargeGraupel)
+  expect(model.charge.precipitation).toBe(cpu.charge.precipitation)
+  if (lightning) expect(cpu.charge.precipitation).toBeGreaterThan(0)
   for (const key of ['graupel', 'graupelNumber', 'graupelVolume', 'hail', 'hailNumber', 'hailVolume', 'hailGround', 'hailSize'] as const) {
     expect(model[key]).toEqual(cpu[key])
   }
