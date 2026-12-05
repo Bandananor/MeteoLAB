@@ -107,7 +107,7 @@ async function checkMomentFall() {
   const { n, layer, hz } = grid
   const make = () => new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2 }, grid)
   const dyn = await GpuDynamics.create(grid, make().env)
-  const d = dyn['device'], size = 4 * (3 * n + layer)
+  const d = dyn['device'], size = 4 * (6 * n + layer)
   const read = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   const results = []
   try {
@@ -143,17 +143,25 @@ async function checkMomentFall() {
       if (vol) enc.copyBufferToBuffer(vol, 0, read, 8 * n, 4 * n)
       else enc.clearBuffer(read, 8 * n, 4 * n)
       enc.copyBufferToBuffer(dyn['ground'], 0, read, 12 * n, 4 * layer)
+      const speeds = [dyn['fallBuffers'][0], ...dyn['momentSpeeds'][0]]
+      speeds.forEach((buffer, k) => enc.copyBufferToBuffer(buffer, 0, read, 4 * ((3 + k) * n + layer), 4 * n))
       d.queue.submit([enc.finish()])
       m.sedimentMoments(dt)
       await read.mapAsync(GPUMapMode.READ)
       const data = new Float32Array(read.getMappedRange().slice(0))
       read.unmap()
       if (dyn.errors.length || !data.every(x => x >= 0 && Number.isFinite(x))) throw new Error('Invalid ' + kind + ': ' + dyn.errors)
-      const qOut = data.subarray(0, n), drops = data.subarray(n, 2 * n), ground = data.subarray(3 * n)
+      const qOut = data.subarray(0, n), drops = data.subarray(n, 2 * n), ground = data.subarray(3 * n, 3 * n + layer)
       const water = Math.abs(mass(qOut) + ground.reduce((s, x) => s + x, 0) - before) / before
       const error = (a, b) => relativeError(a.reduce((v, x, i) => Math.max(v, Math.abs(x - b[i])), 0), Math.max(...b))
       const row = { kind, parts: fall.parts, mass: error(qOut, field), number: error(drops, count),
         volume: volume ? error(data.subarray(2 * n, 3 * n), volume) : 0, ground: error(ground, m.precipitation), water }
+      row.speeds = [fall.vt, fall.moments.vn, fall.moments.vz].map((ref, k) => {
+        const offset = (3 + k) * n + layer
+        const peak = ref.reduce((v, x, i) => Math.max(v, relativeError(Math.abs(data[offset + i] - x), x)), 0)
+        if (!(peak < 1e-5)) throw new Error(`${kind} speed ${k}: ${peak}`)
+        return peak
+      })
       if (!(Math.max(row.mass, row.number, row.volume, row.ground) < 1e-5 && water < 2e-7)) throw new Error('Sedimentation: ' + JSON.stringify(row))
       results.push(row)
     }
