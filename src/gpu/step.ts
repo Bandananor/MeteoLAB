@@ -1,6 +1,6 @@
 // A model step with the GPU (Э3 steps 5-6): the same step as AtmosphereModel.step, its parts split between the CPU and
 // GpuDynamics — the sedimentation and the transport with the pressure in the stages on the GPU, the physics on the CPU,
-// then turbulence, surface friction and projection on the GPU. Warm rain adds one round trip in 2M.
+// then turbulence, surface friction and projection on the GPU. 2M warm rain shares the transport readback.
 // Used by the worker (simulation.worker.ts) and the check (tests/bench/gpucheck.ts).
 import type { AtmosphereModel } from '../core/model'
 import type { GpuDynamics } from './dynamics'
@@ -18,7 +18,9 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   m.beginStep(dt, false)
   const { fields, env } = m.dynamicsInputs(), falls = m.fallInputs(dt)
   let t0 = performance.now(), waitMs = 0
-  const first = await g.step(fields, env, dt, false, falls, m.rain2m() && !m.volumeShare).catch((e: unknown) => { g.errors.push(String(e)); return null })
+  const correct = m.rain2m() && !m.volumeShare
+  const rain = correct && m.rainFormation && m.gpuRainResult ? m : undefined
+  const first = await g.step(fields, env, dt, false, falls, correct, rain).catch((e: unknown) => { g.errors.push(String(e)); return null })
   waitMs += performance.now() - t0
   if (first && !g.errors.length && (!first.fields.every(finite) || !first.ground.every(finite) || (first.corrected && fields.some((f, k) => f.conserve && !finite(first.corrected!.subarray(4 * k, 4 * k + 4)))))) {
     g.errors.push('non-finite GPU transport result')
@@ -29,13 +31,22 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   }
   m.setCarried(first.fields); m.landed(falls, first.ground)
   m.finishTransport(dt, first.corrected)
-  let ready = false
-  if (m.rain2m() && m.rainFormation && m.gpuRainResult) {
-    t0 = performance.now()
-    try { ready = await g.warmRain(m, dt) } catch (e) { g.errors.push(String(e)) }
-    waitMs += performance.now() - t0
+  if (first.warm && rain?.gpuRainResult) {
+    const result = first.warm
+    for (let i = 0; i < m.grid.n; i++) {
+      const j = 4 * i
+      const cloud = result[j], water = result[j + 1], count = result[j + 2], evaporation = result[j + 3]
+      const before = m.cloud[i] + m.rain[i]
+      const residual = Math.abs(cloud + water + evaporation - before)
+      if (!(cloud >= 0 && water >= 0 && evaporation >= 0 && count >= 0 && Number.isFinite(count)
+        && residual <= 1e-6 * before + 1e-15)) {
+        g.errors.push(`Invalid GPU rain balance at cell ${i}`)
+        break
+      }
+    }
+    if (!g.errors.length) rain.gpuRainResult.set(result)
   }
-  m.runPhysics(dt, ready && !g.errors.length)
+  m.runPhysics(dt, !!(first.warm && rain && !g.errors.length))
   if (g.errors.length) {
     m.finishStep(dt)
     return { waitMs, failed: g.errors[0] }

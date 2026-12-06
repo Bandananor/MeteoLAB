@@ -616,69 +616,55 @@ export class GpuDynamics {
     return g.nx === grid.nx && g.ny === grid.ny && g.nz === grid.nz && g.dx === grid.dx && g.dy === grid.dy && same(g.zs, grid.zs) && same(this.env.rho, env.rho) && same(this.env.theta, env.theta) && same(this.env.exner, env.exner)
   }
 
-  /** Frees the device and its buffers. */
   private warmRainBuffers?: ReturnType<GpuDynamics['createWarmRain']>
 
   private createWarmRain() {
     const d = this.device, n = this.grid.n
-    const cells = new Float32Array(5 * n + 2 * this.grid.nz)
+    const cells = new Float32Array(6 * this.grid.nz)
     const input = d.createBuffer({ size: cells.byteLength, usage: STORAGE | COPY_DST })
     const flags = d.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
     const output = d.createBuffer({ size: 16 * n, usage: STORAGE | COPY_SRC })
-    const read = d.createBuffer({ size: 16 * n, usage: MAP_READ | COPY_DST })
     const module = d.createShaderModule({ code: `${rainNumberWGSL}${rainProcessesWGSL}
       @group(0) @binding(0) var<storage, read> cells: array<f32>;
       @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
       @group(0) @binding(2) var<uniform> options: vec4u;
+      @group(0) @binding(3) var<storage, read> thetaPert: array<f32>;
+      @group(0) @binding(4) var<storage, read> vapour: array<f32>;
+      @group(0) @binding(5) var<storage, read> cloudMass: array<f32>;
+      @group(0) @binding(6) var<storage, read> rainMass: array<f32>;
+      @group(0) @binding(7) var<storage, read> rainCount: array<f32>;
       @compute @workgroup_size(256)
       fn main(@builtin(global_invocation_id) id: vec3u) {
         let i = id.x;
         if (i >= arrayLength(&results)) { return; }
-        let n = arrayLength(&results);
-        let j = 4u * i;
-        let level = 5u * n + 2u * (i / options.z);
-        let water = vec4f(cells[j], cells[j+1u], cells[j+2u], cells[j+3u]);
-        let r = warmRain(water, cells[4u*n+i], cells[level], cells[level+1u], bitcast<f32>(options.w), options.x, options.y != 0u);
+        let z = 6u * (i / options.z);
+        let tk = ((thetaPert[i] + cells[z]) + cells[z+1u]) * cells[z+3u];
+        let water = vec4f(max(0., vapour[i] + cells[z+2u]), cloudMass[i], rainMass[i], rainCount[i]);
+        let r = warmRain(water, tk, cells[z+4u], cells[z+5u], bitcast<f32>(options.w), options.x, options.y != 0u);
         results[i] = vec4f(r.water.yzw, r.evaporation);
       }` })
     const pipeline = d.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } })
-    const group = d.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
-      entries: [input, output, flags].map((buffer, binding) => ({ binding, resource: { buffer } })) })
-    return { input, flags, output, read, pipeline, group, cells }
+    return { input, flags, output, pipeline, cells }
   }
 
-  async warmRain(model: AtmosphereModel, dt: number) {
-    const d = this.device, n = this.grid.n, target = model.gpuRainResult
-    if (!target || 4 * (5 * n + 2 * this.grid.nz) > Math.min(d.limits.maxStorageBufferBindingSize, d.limits.maxBufferSize)) return false
+  // Keep pre-rain masses intact for charge transfer and CPU fallback.
+  private encodeWarmRain(enc: GPUCommandEncoder, model: AtmosphereModel, dt: number, inputs: GPUBuffer[], read: GPUBuffer, offset: number) {
+    const d = this.device, n = this.grid.n
     const b = this.warmRainBuffers ??= this.createWarmRain()
-    const { breakup, evaporate } = model.packWarmRain(b.cells, dt)
+    const group = d.createBindGroup({ layout: b.pipeline.getBindGroupLayout(0),
+      entries: [b.input, b.output, b.flags, ...inputs].map((buffer, binding) => ({ binding, resource: { buffer } })) })
+    const { breakup, evaporate } = model.packWarmRainLevels(b.cells, dt)
     const mode = breakup === 'nssl' ? 1 : breakup === 'morrison' ? 2 : 0
     const flags = Uint32Array.of(mode, Number(evaporate), this.grid.layer, 0)
     new Float32Array(flags.buffer)[3] = dt
     d.queue.writeBuffer(b.flags, 0, flags)
     d.queue.writeBuffer(b.input, 0, b.cells)
-    const enc = d.createCommandEncoder()
     const pass = enc.beginComputePass()
     pass.setPipeline(b.pipeline)
-    pass.setBindGroup(0, b.group)
+    pass.setBindGroup(0, group)
     pass.dispatchWorkgroups(Math.ceil(n / 256))
     pass.end()
-    enc.copyBufferToBuffer(b.output, 0, b.read, 0, 16 * n)
-    d.queue.submit([enc.finish()])
-    await b.read.mapAsync(MAP_READ)
-    try {
-      const result = new Float32Array(b.read.getMappedRange())
-      for (let i = 0; i < n; i++) {
-        const j = 4 * i
-        const cloud = result[j], rain = result[j + 1], count = result[j + 2], evaporation = result[j + 3]
-        const before = b.cells[j + 1] + b.cells[j + 2]
-        const residual = Math.abs(cloud + rain + evaporation - before)
-        if (!(cloud >= 0 && rain >= 0 && evaporation >= 0 && count >= 0 && Number.isFinite(count)
-          && residual <= 1e-6 * before + 1e-15)) throw new Error(`Invalid GPU rain balance at cell ${i}`)
-      }
-      target.set(result)
-      return true
-    } finally { b.read.unmap() }
+    enc.copyBufferToBuffer(b.output, 0, read, offset, 16 * n)
   }
 
   destroy() { this.device.destroy() }
@@ -696,7 +682,7 @@ export class GpuDynamics {
    * after the three stages, in the same order (views of one array), and the time: with `timed` the computation's alone
    * (ms, submission to completion), otherwise the whole round trip with the read-back.
    */
-  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = [], correct = false): Promise<{ corrected?: Float32Array; fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
+  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = [], correct = false, rain?: AtmosphereModel): Promise<{ warm?: Float32Array; corrected?: Float32Array; fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
     const d = this.device, g = this.grid, { n, nz, layer } = g, queue = d.queue, el = this.elliptic
     const roleOf = (r: Role) => fields.findIndex(f => f.role === r)
     // Uniforms and per-level data.
@@ -765,7 +751,9 @@ export class GpuDynamics {
     pass.end()
     let gpuMs = 0
     if (timed) { queue.submit([enc.finish()]); await queue.onSubmittedWorkDone(); gpuMs = performance.now() - t0 }
-    const fieldBytes = 4 * n * slots.length, bytes = fieldBytes + (correct ? 16 * slots.length : 0)
+    const fieldBytes = 4 * n * slots.length, tail = fieldBytes + (correct ? 16 * slots.length : 0)
+    const fused = correct && rain && tail + 16 * n <= d.limits.maxBufferSize && 16 * n <= d.limits.maxStorageBufferBindingSize
+    const bytes = tail + (fused ? 16 * n : 0)
     if (!this.readBuffer || this.readBuffer.size < bytes) { this.readBuffer?.destroy(); this.readBuffer = d.createBuffer({ size: bytes, usage: MAP_READ | COPY_DST }) }
     const read = this.readBuffer, e2 = timed ? d.createCommandEncoder() : enc
     if (correct) {
@@ -773,6 +761,10 @@ export class GpuDynamics {
       slots.forEach((s, k) => {
         if (fields[k].conserve) fix.encode(e2, s.q, read, fieldBytes + 16 * k)
       })
+    }
+    if (fused) {
+      const indices = [th, roleOf('q'), roleOf('cloud'), roleOf('rain'), fields.findIndex(f => f.q === rain.rainNumber)]
+      this.encodeWarmRain(e2, rain, dt, indices.map(k => slots[k].q), read, tail)
     }
     slots.forEach((s, k) => e2.copyBufferToBuffer(s.q, 0, read, 4 * n * k, 4 * n))
     const groundBytes = 4 * layer * falls.length
@@ -785,6 +777,6 @@ export class GpuDynamics {
     const out = slots.map((_, k) => all.subarray(k * n, (k + 1) * n))
     if (th >= 0) for (let i = 0; i < n; i++) out[th][i] += base[Math.floor(i / layer)]
     this.errors.push(...this.transport.errors.splice(0), ...el.errors.splice(0))
-    return { corrected: correct ? all.subarray(n * slots.length) : undefined, fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
+    return { warm: fused ? all.subarray(tail / 4) : undefined, corrected: correct ? all.subarray(n * slots.length, tail / 4) : undefined, fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
   }
 }

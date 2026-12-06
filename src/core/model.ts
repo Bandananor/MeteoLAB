@@ -1220,24 +1220,13 @@ export class AtmosphereModel implements TaskModel {
     }
   }
 
-  /** Reproduce the Float32 advection updates at the entrance to the rain processes. */
-  packWarmRain(input: Float32Array, dt: number) {
-    const { layer, nz } = this.grid
-    for (let z = 0; z < nz; z++) {
+  /** Level inputs for warm rain on the transported theta perturbation and water fields. */
+  packWarmRainLevels(input: Float32Array, dt: number) {
+    for (let z = 0; z < this.grid.nz; z++) {
       const [theta, vapour] = this.envNow(z)
       const [nextTheta, nextVapour] = this.envNow(z, this.time + dt)
-      const dTheta = nextTheta - theta, dq = nextVapour - vapour
-      for (let i = z * layer; i < (z + 1) * layer; i++) {
-        const j = 4 * i
-        input[j] = dTheta || dq ? Math.max(0, this.q[i] + dq) : this.q[i]
-        input[j + 1] = this.cloud[i]
-        input[j + 2] = this.rain[i]
-        input[j + 3] = this.rainNumber[i]
-        input[4 * this.grid.n + i] = Math.fround(this.theta[i] + dTheta) * this.env.exner[z]
-      }
-      const offset = 5 * this.grid.n + 2 * z
-      input[offset] = this.env.p[z]
-      input[offset + 1] = this.env.rho[z]
+      input.set([this.env.theta[z], nextTheta - theta, nextVapour - vapour,
+        this.env.exner[z], this.env.p[z], this.env.rho[z]], 6 * z)
     }
     return { breakup: this.rainBreakup, evaporate: processOn(this.config, 'evaporation') }
   }
