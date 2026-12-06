@@ -1,3 +1,4 @@
+import { MapViewport } from '../map-viewport'
 import { decimal, L } from '../i18n'
 import { type AtmosphereModel, overshootingTops, type OvershootingTop, satelliteImage, type SatelliteImage, sunDirection } from '../core'
 import { help, instrumentPalette, instrumentScreen, numbers, press, readings, section } from '../instrument'
@@ -27,6 +28,7 @@ function irColour(t: number): [number, number, number] {
  * overshooting tops marked; a click shows a point's readings.
  */
 export class SatellitePanel {
+  private readonly viewport = new MapViewport()
   private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly image = document.createElement('canvas')
   private model: AtmosphereModel | null = null
@@ -46,6 +48,7 @@ export class SatellitePanel {
       + section(L('Точка', 'Point'), `<dl class="kv" id="satPoint"><dt>${L('щёлкните по карте', 'click the map')}</dt><dd></dd></dl>`)
       + help(L('Метеоспутник смотрит на грозу сверху. Видимый канал — солнечный свет, отражённый облаками: толстое облако (много мелких капель и кристаллов) почти белое, тонкий перистый край наковальни — полупрозрачный, ночью канал тёмный. Инфракрасный (окно 10,8 мкм) — тепловое излучение того, что видит спутник: вершины облака или земли сквозь чистый воздух; чем холоднее вершина, тем выше её поднял поток. Цветом выделены холодные вершины, как на «усиленных» ИК-снимках: синее — ниже −40 °C (наковальня), зелёное, жёлтое, красное — до −70 °C. <b style="color:#ff4fd8">OT</b> — перегревающаяся вершина (overshooting top, Bedka и др. 2010): купол над наковальней на 6,5 K и больше холоднее её, где сильный поток пробил тропопаузу, — признак опасной грозы. В модели спутник смотрит строго вниз (без параллакса и теней), каждый столбец сам по себе, водяной пар канал не ослабляет; пиксель — клетка сетки ~1 км, у настоящих спутников 0,5–2 км. Облака считаются по массе частиц: облачная вода и лёд дают яркость и холод вершины, крупные капли и крупа — почти ничего.', 'A weather satellite looks at the storm from above. The visible channel is sunlight reflected by the clouds: a thick cloud (many small droplets and crystals) is nearly white, the thin cirrus edge of the anvil translucent; at night the channel is dark. The infrared (the 10.8 µm window) is the heat radiation of what the satellite sees: the cloud top, or the ground through clear air; the colder a top, the higher the updraught lifted it. Colour marks the cold tops, as on “enhanced” IR images: blue — below −40 °C (the anvil), green, yellow, red — down to −70 °C. <b style="color:#ff4fd8">OT</b> — an overshooting top (Bedka et al. 2010): a dome over the anvil 6.5 K or more colder than it, where a strong updraught has punched through the tropopause — a sign of a dangerous storm. In the model the satellite looks straight down (no parallax, no shadows), each column on its own, water vapour does not dim the channel; a pixel is a grid cell of ~1 km, real satellites have 0.5–2 km. The clouds come from the particles’ mass: cloud water and ice make the brightness and the cold top, big drops and graupel hardly anything.')))
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
+    this.viewport.attach(this.canvas, () => this.redraw())
     this.root.querySelector('.ibar__close')!.addEventListener('click', () => this.toggle(false))
     this.root.querySelector('[data-seg="channel"]')!.addEventListener('click', e => {
       const v = (e.target as HTMLElement).closest<HTMLButtonElement>('button')?.dataset.value as Channel | undefined
@@ -87,7 +90,9 @@ export class SatellitePanel {
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr) }
     const pal = instrumentPalette(this.root)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, w, h); ctx.font = `11px ${MONO}`
-    const { nx, ny, dx, dy, width: W, depth: D } = m.grid, scale = Math.min((w - 48) / W, (h - 48) / D), x0 = (w - W * scale) / 2, y0 = (h + D * scale) / 2
+    const { nx, ny, dx, dy, width: W, depth: D } = m.grid
+    const { x: x0, y: top, scale } = this.viewport.frame({ x: 0, y: 0, w, h }, W, D, 48)
+    const y0 = top + D * scale
     const X = (x: number) => x0 + x * scale, Y = (y: number) => y0 - y * scale
     this.view = { X, Y, scale }
     this.sun = sunDirection(m.config, m.time).y

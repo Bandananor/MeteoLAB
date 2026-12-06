@@ -1,3 +1,4 @@
+import { MapViewport } from '../map-viewport'
 import { L } from '../i18n'
 import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_STRENGTH, type MesoStrength, MesocycloneDetector, fold, PHENOMENA, type PhenomenaLevels, PPI, RADARS, type RadarId, type RadarProduct, type VadWind, ECHO_KINDS, EchoTracker, ORG, STRATIFORM_KINDS, type TrackedEcho, TDA_LOW_DV, TDA_MAX_DV } from '../core'
 import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
@@ -119,6 +120,7 @@ const fmt = (v: number, digits: number) => (v > 0 && digits === 0 && v % 1 === 0
  * imported .pal files (radar/palettes.ts).
  */
 export class RadarPanel {
+  private readonly viewport = new MapViewport()
   private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly raster: HTMLCanvasElement; private readonly rasterCtx: CanvasRenderingContext2D
   private ppi: PPI | null = null; private image: ImageData | null = null
@@ -277,6 +279,9 @@ export class RadarPanel {
     $('#palRows').addEventListener('click', e => { const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-remove]'); if (b && this.editing!.stops.length > 1) { this.editing!.stops.splice(Number(b.dataset.remove), 1); this.editorRows() } })
     // The map and the section: mouse and touch alike.
     const c = this.canvas
+    this.viewport.attach(c, () => this.draw(),
+      e => !e.shiftKey && !this.picking && !this.handleAt(e.clientX, e.clientY),
+      () => { this.drag = null; this.hover = null; this.xsHover = null })
     c.addEventListener('pointerdown', e => this.pointerDown(e))
     c.addEventListener('pointermove', e => this.pointerMove(e))
     c.addEventListener('pointerup', e => this.pointerUp(e))
@@ -735,14 +740,14 @@ export class RadarPanel {
   /** Screen rectangle of the domain inside the map's part of the canvas (aspect kept). */
   private frame() {
     const ppi = this.ppi!, l = this.layout(), a = l.map, pad = l.sec ? 24 : 40
-    const scale = Math.min((a.w - pad) / ppi.w, (a.h - pad) / ppi.h)
-    return { x: a.x + (a.w - ppi.w * scale) / 2, y: a.y + (a.h - ppi.h * scale) / 2, scale, ratio: l.ratio }
+    return this.viewport.frame(a, ppi.w, ppi.h, pad)
   }
 
   /** The ground point under the pointer (null off the map; with `clamp`, the nearest point of the map). */
   private toGround(e: { clientX: number; clientY: number }, clamp = false) {
     if (!this.ppi) return null
     const f = this.frame(), r = this.canvas.getBoundingClientRect()
+    if (!clamp && !this.viewport.contains({ x: e.clientX - r.left, y: e.clientY - r.top })) return null
     let px = (e.clientX - r.left - f.x) / f.scale, py = (e.clientY - r.top - f.y) / f.scale
     if (clamp) { px = Math.min(this.ppi.w, Math.max(0, px)); py = Math.min(this.ppi.h, Math.max(0, py)) }
     else if (px < 0 || py < 0 || px >= this.ppi.w || py >= this.ppi.h) return null
@@ -761,6 +766,7 @@ export class RadarPanel {
     const { on, a, b } = this.xs
     if (!on || !a || !b || !this.ppi || this.root.hidden) return null
     const r = this.canvas.getBoundingClientRect(), x = clientX - r.left, y = clientY - r.top
+    if (!this.viewport.contains({ x, y })) return null
     const near = (p: Point) => { const [sx, sy] = this.toScreen(p); return Math.hypot(sx - x, sy - y) }
     const da = near(a), db = near(b)
     return Math.min(da, db) > HANDLE ? null : da <= db ? 'a' as const : 'b' as const
@@ -955,7 +961,12 @@ export class RadarPanel {
     const l = this.layout(), ctx = this.ctx
     ctx.setTransform(l.ratio, 0, 0, l.ratio, 0, 0)
     ctx.fillStyle = instrumentPalette(this.root).bg; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(l.map.x, l.map.y, l.map.w, l.map.h)
+    ctx.clip()
     this.drawMap()
+    ctx.restore()
     if (this.xs.on) this.drawSection()
     this.readout()
   }

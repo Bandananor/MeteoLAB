@@ -1,3 +1,4 @@
+import { MapViewport } from '../map-viewport'
 import { decimal, L } from '../i18n'
 import { type AtmosphereModel, type Flash, peakCurrents } from '../core'
 import { minuteMark } from '../clock'
@@ -23,6 +24,7 @@ const ageColor = (minutes: number) => AGES.find(([limit]) => minutes < limit)![1
  * mark opens the flash's card and rings the mark (a detector locates flashes; the channel is for the 3D view).
  */
 export class DetectorPanel {
+  private readonly viewport = new MapViewport()
   private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private model: AtmosphereModel | null = null
   private mode: Mode = 'marks'; private period = 30
@@ -43,6 +45,7 @@ export class DetectorPanel {
       + section(L('Вспышка', 'Flash'), `<div id="detCard"><span class="t-caption">${CLICK_MARK}</span></div>`)
       + help(L('Грозопеленгатор видит каждую вспышку модели. Удар в землю (CG) отмечен там, где канал коснулся земли: «−» — отрицательный (опускает на землю отрицательный заряд, обычный), «+» — положительный. Внутриоблачная вспышка (IC) — точка в центре её канала, как её засекает сеть VHF-датчиков. Зарядка крупы — по таблице Takahashi (1978), как в WRF-ELEC: под главным отрицательным зарядом набирается нижний положительный, и, как в природе у летних гроз, ~90 % ударов в землю отрицательные. Пиковый ток модель не считает — он оценён по заряду удара регрессией Berger и др. (1975), I = 10,6·Q^0,7 кА (для +CG — по 0,2 заряда вспышки, остальное уходит в длительный ток), с разбросом примерно вдвое; сети вроде NLDN дают медиану первого −CG ~16 кА, башни Berger — 30 кА. Ограничения модели: оставшиеся +CG — в основном в первые минуты ударов в землю, с ними и почти все спрайты (в природе — в стадии распада и над слоистой областью), +CG из наковальни нет, у зимних гроз высокой доли +CG нет; вспышки на сетке ~1 км крупнее, чем видят сети VHF-датчиков. Кольцо вокруг удара — над ним был спрайт (сплошное) или гало (пунктир): поле над грозой от снятого заряда превысило пробойное на высоте 75–85 км; для этого нужен момент заряда ΔM ≳ 400 Кл·км (гало ≳ 200), почти всегда у сильных +CG. Видно их только ночью, над грозой. Цвет — возраст: белый — последние 2 минуты, жёлтый, оранжевый, красный — старше. Область модели движется вместе с грозой, а отметки стоят на земле, поэтому старые остаются позади. Плотность — вспышки на км² за выбранный период в квадратах 2×2 км. График внизу — вспышки за каждую модельную минуту; «скачок» — резкий рост частоты (алгоритм 2σ, Schultz и др. 2009, при 10 и более вспышках в минуту): так усиливается восходящий поток, и часто за этим следуют град и сильный ветер.', 'The detector sees every flash of the model. A ground stroke (CG) is marked where the channel touched the ground: “−” — negative (lowers negative charge to the ground, the usual kind), “+” — positive. An in-cloud flash (IC) is a dot at the centre of its channel, as a VHF sensor network locates it. The graupel charges by the Takahashi (1978) table, as in WRF-ELEC: a lower positive charge builds under the main negative one and, as in nature in summer storms, ~90 % of the ground flashes are negative. The model does not compute the peak current — it is estimated from the stroke’s charge by the regression of Berger et al. (1975), I = 10.6·Q^0.7 kA (for a +CG from 0.2 of the flash’s charge, the rest goes in the continuing current), uncertain by about a factor of two; networks such as NLDN give a median first −CG of ~16 kA, Berger’s towers 30 kA. The model’s limits: the remaining +CG come mostly in the first minutes of ground flashes, and almost all sprites with them (in nature they come in the decay and over the stratiform region), there are no +CG from the anvil and no high +CG share in winter storms; on the ~1 km grid the flashes are larger than VHF networks see. A ring around a stroke means a sprite (solid) or a halo (dashed) above it: the field above the storm from the charge removed exceeded the breakdown field at 75–85 km; that takes a charge moment change ΔM ≳ 400 C·km (a halo ≳ 200), almost always a strong +CG. They are seen only at night, above the storm. The colour is the age: white — the last 2 minutes, yellow, orange, red — older. The model’s domain moves with the storm while the marks stay on the ground, so old ones are left behind. Density — flashes per km² over the chosen period in 2×2 km squares. The chart below — flashes in every model minute; a “jump” is a sharp rise of the rate (the 2σ algorithm, Schultz et al. 2009, at 10 or more flashes a minute): this is how the updraught strengthens, and hail and strong wind often follow.')))
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
+    this.viewport.attach(this.canvas, () => this.redraw())
     this.root.querySelector('.ibar__close')!.addEventListener('click', () => this.toggle(false))
     this.root.querySelectorAll<HTMLElement>('[data-seg]').forEach(s => s.addEventListener('click', e => {
       const v = (e.target as HTMLElement).closest<HTMLButtonElement>('button')?.dataset.value
@@ -52,6 +55,7 @@ export class DetectorPanel {
     }))
     this.canvas.addEventListener('click', e => {
       const r = this.canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top
+      if (!this.viewport.contains({ x, y })) return
       let best: Flash | null = null, d2 = 14 ** 2
       for (const m of this.marks) { const d = (m.x - x) ** 2 + (m.y - y) ** 2; if (d < d2) { d2 = d; best = m.flash } }
       this.selected = best; this.redraw()
@@ -111,9 +115,12 @@ export class DetectorPanel {
 
     // Map: the domain now with a margin of a quarter of its size around it (the strikes stay behind the moving storm).
     const graphH = Math.min(170, h * .3), mapTop = 12, mapBottom = h - graphH - 18, { width: W, depth: D } = m.grid
-    const spanX = W * 1.5, spanY = D * 1.5, scale = Math.min((w - 40) / spanX, (mapBottom - mapTop) / spanY)
-    const cx = w / 2, cy = (mapTop + mapBottom) / 2, X = (x: number) => cx + (x - W / 2) * scale, Y = (y: number) => cy - (y - D / 2) * scale
-    ctx.save(); ctx.beginPath(); ctx.rect(X(-W / 4), Y(D * 1.25), spanX * scale, spanY * scale); ctx.clip()
+    const spanX = W * 1.5, spanY = D * 1.5
+    const frame = this.viewport.frame({ x: 0, y: mapTop, w, h: mapBottom - mapTop }, spanX, spanY, { x: 40, y: 0 })
+    const { scale } = frame
+    const X = (x: number) => frame.x + (x + W / 4) * scale, Y = (y: number) => frame.y + (D * 1.25 - y) * scale
+    ctx.save(); ctx.beginPath(); ctx.rect(0, mapTop, w, mapBottom - mapTop); ctx.clip()
+    ctx.beginPath(); ctx.rect(X(-W / 4), Y(D * 1.25), spanX * scale, spanY * scale); ctx.clip()
     // Ground grid every 10 km, fixed to the ground (it slides as the domain moves).
     const [ox, oy] = m.frameOffset()
     ctx.strokeStyle = pal.grid; ctx.lineWidth = 1
@@ -149,8 +156,8 @@ export class DetectorPanel {
     }
     ctx.restore()
     ctx.fillStyle = pal.label
-    ctx.fillText(L('сетка 10 км · пунктир — область модели сейчас', '10 km grid · dashed — the model’s domain now'), X(-W / 4) + 4, mapBottom + 12)
-    if (!m.flashes.length) { ctx.fillStyle = pal.text; ctx.fillText(m.config.lightning === false ? L('Молнии выключены в настройках.', 'Lightning is turned off in the settings.') : L('Вспышек пока нет: заряд в облаке копится (первые внутриоблачные — обычно через 10–20 минут после запуска, удары в землю — ещё минут через 10).', 'No flashes yet: the charge is building up in the cloud (the first in-cloud flashes usually 10–20 minutes after the start, the ground flashes some 10 minutes later).'), X(-W / 4) + 12, mapTop + 22) }
+    ctx.fillText(L('сетка 10 км · пунктир — область модели сейчас', '10 km grid · dashed — the model’s domain now'), 12, mapBottom + 12)
+    if (!m.flashes.length) { ctx.fillStyle = pal.text; ctx.fillText(m.config.lightning === false ? L('Молнии выключены в настройках.', 'Lightning is turned off in the settings.') : L('Вспышек пока нет: заряд в облаке копится (первые внутриоблачные — обычно через 10–20 минут после запуска, удары в землю — ещё минут через 10).', 'No flashes yet: the charge is building up in the cloud (the first in-cloud flashes usually 10–20 minutes after the start, the ground flashes some 10 minutes later).'), 12, mapTop + 22) }
     this.drawRates(bins, jumps, now, mapBottom + 22, h - 8, w, pal)
     this.drawCard()
   }
