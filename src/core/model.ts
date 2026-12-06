@@ -1221,16 +1221,16 @@ export class AtmosphereModel implements TaskModel {
       const [nextTheta, nextVapour] = this.envNow(z, this.time + dt)
       const dTheta = nextTheta - theta, dq = nextVapour - vapour
       for (let i = z * layer; i < (z + 1) * layer; i++) {
-        const j = 8 * i
+        const j = 4 * i
         input[j] = dTheta || dq ? Math.max(0, this.q[i] + dq) : this.q[i]
         input[j + 1] = this.cloud[i]
         input[j + 2] = this.rain[i]
         input[j + 3] = this.rainNumber[i]
-        input[j + 4] = Math.fround(this.theta[i] + dTheta) * this.env.exner[z]
-        input[j + 5] = this.env.p[z]
-        input[j + 6] = this.env.rho[z]
-        input[j + 7] = dt
+        input[4 * this.grid.n + i] = Math.fround(this.theta[i] + dTheta) * this.env.exner[z]
       }
+      const offset = 5 * this.grid.n + 2 * z
+      input[offset] = this.env.p[z]
+      input[offset + 1] = this.env.rho[z]
     }
     return { breakup: this.rainBreakup, evaporate: processOn(this.config, 'evaporation') }
   }

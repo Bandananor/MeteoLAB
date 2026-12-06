@@ -24,9 +24,59 @@ const relativeError = (error: number, scale: number) => error === 0 ? 0 : error 
 try {
   if (params.has('report') && !await navigator.gpu?.requestAdapter()) {
     result.unavailable = 'Chrome returned no WebGPU adapter'
-  } else await runCheck()
+  } else if (params.has('rainTiming')) await timeWarmRain()
+  else await runCheck()
 } catch (e) { result.error = String(e?.stack ?? e); log(result.error) }
 result.done = true
+
+// METEOLAB_RAIN_TIMING=1: paired full steps, with only the warm-rain backend changing.
+async function timeWarmRain() {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  const info = adapter?.info
+  if (!info || info.isFallbackAdapter || /swiftshader|warp|llvmpipe|software|basic render/i.test(JSON.stringify([info.vendor, info.architecture, info.description]))) {
+    throw new Error('Hardware WebGPU adapter required')
+  }
+  result.timings = []
+  const grid = createGrid({ nx: 96, ny: 80, nz: 50, width: 48000, depth: 40000, height: 16000 })
+  const config = { ...SUMMER_DAY, moments: 2, transport: 'weno', lightning: true }
+  const make = () => new AtmosphereModel(config, grid)
+  const dyn = await GpuDynamics.fromAdapter(grid, make().env, adapter)
+  result.adapter = dyn.adapter
+  const original = dyn.warmRain.bind(dyn)
+  const median = xs => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  try {
+    for (const wet of [false, true]) {
+      const pairs = [], calls = []
+      for (let j = 0; j < 14; j++) {
+        const times = []
+        for (const useGpu of (j % 2 ? [true, false] : [false, true])) {
+          const model = make()
+          if (wet) {
+            model.rain.fill(.001, 0, grid.layer * 12)
+            model.rainNumber.fill(3000, 0, grid.layer * 12)
+            model.cloud.fill(.003, grid.layer * 6, grid.layer * 16)
+          }
+          dyn.warmRain = async (m, dt) => {
+            if (!useGpu) return false
+            const start = performance.now()
+            if (!await original(m, dt)) throw new Error('Warm rain unavailable')
+            if (j >= 3) calls.push(performance.now() - start)
+            return true
+          }
+          const start = performance.now()
+          const step = await stepWithGpu(model, dyn, DT)
+          times[Number(useGpu)] = performance.now() - start
+          if (step.failed) throw new Error(step.failed)
+        }
+        if (j >= 3) pairs.push(times)
+      }
+      if (calls.length !== pairs.length) throw new Error('Incomplete timing sample')
+      result.timings.push({ wet, cells: grid.n, pairs: pairs.length, cpuMs: median(pairs.map(x => x[0])),
+        gpuMs: median(pairs.map(x => x[1])), deltaMs: median(pairs.map(x => x[1] - x[0])),
+        gpuRainMs: median(calls), faster: pairs.filter(x => x[1] < x[0]).length })
+    }
+  } finally { dyn.destroy() }
+}
 
 async function checkRain2m(device: GPUDevice) {
   const modes = ['none', 'nssl', 'morrison'] as const

@@ -619,35 +619,41 @@ export class GpuDynamics {
 
   private createWarmRain() {
     const d = this.device, n = this.grid.n
-    const input = d.createBuffer({ size: 32 * n, usage: STORAGE | COPY_DST })
+    const cells = new Float32Array(5 * n + 2 * this.grid.nz)
+    const input = d.createBuffer({ size: cells.byteLength, usage: STORAGE | COPY_DST })
     const flags = d.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
     const output = d.createBuffer({ size: 16 * n, usage: STORAGE | COPY_SRC })
     const read = d.createBuffer({ size: 16 * n, usage: MAP_READ | COPY_DST })
     const module = d.createShaderModule({ code: `${rainNumberWGSL}${rainProcessesWGSL}
-      @group(0) @binding(0) var<storage, read> cells: array<vec4f>;
+      @group(0) @binding(0) var<storage, read> cells: array<f32>;
       @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
       @group(0) @binding(2) var<uniform> options: vec4u;
       @compute @workgroup_size(256)
       fn main(@builtin(global_invocation_id) id: vec3u) {
         let i = id.x;
         if (i >= arrayLength(&results)) { return; }
-        let env = cells[2u * i + 1u];
-        let r = warmRain(cells[2u * i], env.x, env.y, env.z, env.w, options.x, options.y != 0u);
+        let n = arrayLength(&results);
+        let j = 4u * i;
+        let level = 5u * n + 2u * (i / options.z);
+        let water = vec4f(cells[j], cells[j+1u], cells[j+2u], cells[j+3u]);
+        let r = warmRain(water, cells[4u*n+i], cells[level], cells[level+1u], bitcast<f32>(options.w), options.x, options.y != 0u);
         results[i] = vec4f(r.water.yzw, r.evaporation);
       }` })
     const pipeline = d.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } })
     const group = d.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
       entries: [input, output, flags].map((buffer, binding) => ({ binding, resource: { buffer } })) })
-    return { input, flags, output, read, pipeline, group, cells: new Float32Array(8 * n) }
+    return { input, flags, output, read, pipeline, group, cells }
   }
 
   async warmRain(model: AtmosphereModel, dt: number) {
     const d = this.device, n = this.grid.n, target = model.gpuRainResult
-    if (!target || 32 * n > Math.min(d.limits.maxStorageBufferBindingSize, d.limits.maxBufferSize)) return false
+    if (!target || 4 * (5 * n + 2 * this.grid.nz) > Math.min(d.limits.maxStorageBufferBindingSize, d.limits.maxBufferSize)) return false
     const b = this.warmRainBuffers ??= this.createWarmRain()
     const { breakup, evaporate } = model.packWarmRain(b.cells, dt)
     const mode = breakup === 'nssl' ? 1 : breakup === 'morrison' ? 2 : 0
-    d.queue.writeBuffer(b.flags, 0, Uint32Array.of(mode, Number(evaporate), 0, 0))
+    const flags = Uint32Array.of(mode, Number(evaporate), this.grid.layer, 0)
+    new Float32Array(flags.buffer)[3] = dt
+    d.queue.writeBuffer(b.flags, 0, flags)
     d.queue.writeBuffer(b.input, 0, b.cells)
     const enc = d.createCommandEncoder()
     const pass = enc.beginComputePass()
@@ -663,7 +669,7 @@ export class GpuDynamics {
       for (let i = 0; i < n; i++) {
         const j = 4 * i
         const cloud = result[j], rain = result[j + 1], count = result[j + 2], evaporation = result[j + 3]
-        const before = b.cells[8 * i + 1] + b.cells[8 * i + 2]
+        const before = b.cells[j + 1] + b.cells[j + 2]
         const residual = Math.abs(cloud + rain + evaporation - before)
         if (!(cloud >= 0 && rain >= 0 && evaporation >= 0 && count >= 0 && Number.isFinite(count)
           && residual <= 1e-6 * before + 1e-15)) throw new Error(`Invalid GPU rain balance at cell ${i}`)
