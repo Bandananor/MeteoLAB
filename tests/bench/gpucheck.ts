@@ -243,22 +243,26 @@ async function checkMomentFall() {
       }
     }
     // Run all three species together before the shorter model step reuses these buffers.
+    const readIceCharge = async (probe, dt) => {
+      const fields = probe.dynamicsInputs().fields
+      const slots = fields.map((f, k) => dyn['transport'].slot(k, f.monotone))
+      fields.forEach((f, k) => d.queue.writeBuffer(slots[k].q, 0, f.q))
+      const falls = probe.fallInputs(dt).filter(f => f.moments || f.iceCharge)
+      const chargeIndex = falls.findIndex(f => f.iceCharge)
+      dyn['writePhysics'](dt, null)
+      const enc = d.createCommandEncoder()
+      dyn['encodeFalls'](enc, falls, slots, dt)
+      enc.copyBufferToBuffer(dyn['maxCourant'], 0, read, 0, 4 * falls.length)
+      enc.copyBufferToBuffer(slots[falls[chargeIndex].k].q, 0, read, 4 * falls.length, 4 * n)
+      enc.copyBufferToBuffer(dyn['ground'], 4 * layer * chargeIndex, read, 4 * (falls.length + n), 4 * layer)
+      d.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const data = new Float32Array(read.getMappedRange().slice(0))
+      read.unmap()
+      return { data, falls, chargeIndex }
+    }
     const dt = hz[0] / 2.6
-    const fields = probe.dynamicsInputs().fields
-    const slots = fields.map((f, k) => dyn['transport'].slot(k, f.monotone))
-    fields.forEach((f, k) => d.queue.writeBuffer(slots[k].q, 0, f.q))
-    const falls = probe.fallInputs(dt).filter(f => f.moments || f.iceCharge)
-    const chargeIndex = falls.findIndex(f => f.iceCharge)
-    dyn['writePhysics'](dt, null)
-    const enc = d.createCommandEncoder()
-    dyn['encodeFalls'](enc, falls, slots, dt)
-    enc.copyBufferToBuffer(dyn['maxCourant'], 0, read, 0, 4 * falls.length)
-    enc.copyBufferToBuffer(slots[falls[chargeIndex].k].q, 0, read, 4 * falls.length, 4 * n)
-    enc.copyBufferToBuffer(dyn['ground'], 4 * layer * chargeIndex, read, 4 * (falls.length + n), 4 * layer)
-    d.queue.submit([enc.finish()])
-    await read.mapAsync(GPUMapMode.READ)
-    const data = new Float32Array(read.getMappedRange().slice(0))
-    read.unmap()
+    const { data, falls, chargeIndex } = await readIceCharge(probe, dt)
     const mixed = data.subarray(0, falls.length)
     const mixedParts = Array.from(mixed, c => Math.ceil(Math.fround(c / Math.fround(.8))))
     if (!(mixedParts[0] >= 2 && mixedParts[0] < mixedParts[1] && mixedParts[1] < mixedParts[2])) {
@@ -288,6 +292,52 @@ async function checkMomentFall() {
     full.chargeGraupel = chargeError(gpu.chargeGraupel, cpu.chargeGraupel)
     full.precipCharge = relativeError(Math.abs(gpu.charge.precipitation - cpu.charge.precipitation), Math.abs(cpu.charge.precipitation))
     if (!(full.chargeGraupel < 1e-5 && full.precipCharge < 1e-5)) throw new Error('Full 2M charge step: ' + JSON.stringify(full))
+    // Charge enters a neutral, fast hail layer during the large step. Freeze the carrier speeds for the reference.
+    const column = make(true)
+    column.graupel[layer] = .0005
+    column.graupelNumber[layer] = 100
+    column.graupelVolume[layer] = .0005 / 350
+    column.chargeGraupel[layer] = 1e-9
+    column.hail[0] = .005
+    column.hailNumber[0] = 1
+    column.hailVolume[0] = .005 / 900
+    for (let z = 0; z < grid.nz; z++) column.runTask('fall', z, DT)
+    const speed = column['chargeFallGraupel']
+    const largeDt = 1.15 * hz[1] / speed[layer]
+    const incomingMass = column.totalCharge()
+    const baseline = column.chargeGraupel.slice()
+    const referenceSteps = 2048
+    for (let j = 0; j < referenceSteps; j++) column['sedimentPart'](column.chargeGraupel, speed, largeDt / referenceSteps, false)
+    const refGround = column.charge.precipitation
+    const refLayer = column.chargeGraupel.slice()
+    column.chargeGraupel.set(baseline)
+    column.chargeGround = 0
+    column.charge.precipitation = 0
+    const entry = await readIceCharge(column, largeDt)
+    const cpuParts = column['iceChargeFallParts'](largeDt)
+    column.sedimentStep(largeDt)
+    const begin = entry.falls.length
+    const gpuLayer = entry.data.subarray(begin, begin + n)
+    const gpuGround = entry.data[begin + n] * grid.dx * grid.dy
+    const gpuParts = Math.ceil(Math.fround(entry.data[entry.chargeIndex] / Math.fround(.8)))
+    const topOnlyParts = Math.ceil(largeDt * speed[layer] / hz[1] / .8)
+    const layerError = chargeError(gpuLayer, column.chargeGraupel)
+    const groundError = Math.abs(gpuGround - column.charge.precipitation) / incomingMass
+    const budgetError = Math.abs(column.totalCharge() + column.charge.precipitation - incomingMass) / incomingMass
+    const profileError = gpuLayer.reduce((sum, x, i) => {
+      const z = Math.floor(i / layer)
+      return sum + Math.abs(x - refLayer[i]) * column.env.rho[z] * hz[z]
+    }, 0) * grid.dx * grid.dy / incomingMass
+    const transition = { activeCourant: largeDt * speed[layer] / hz[1], hailCourant: largeDt * speed[0] / hz[0],
+      topOnlyParts, cpuParts, gpuParts, layerError, groundError, budgetError, profileError, cpuAtGround: column.chargeGraupel[0],
+      gpuAtGround: gpuLayer[0], refAtGround: refLayer[0],
+      cpuGroundFraction: column.charge.precipitation / incomingMass,
+      gpuGroundFraction: gpuGround / incomingMass, refGroundFraction: refGround / incomingMass }
+    if (!(gpuParts === cpuParts && gpuParts > topOnlyParts && column.chargeGraupel.every(x => x >= 0) && gpuLayer.every(x => x >= 0)
+      && layerError < 1e-5 && groundError < 1e-6 && budgetError < 1e-6
+      && profileError < .05 && Math.abs(gpuGround - refGround) / incomingMass < .03)) {
+      throw new Error('Ice charge CFL: ' + JSON.stringify(transition))
+    }
     const warm = () => {
       const m = new AtmosphereModel({ ...SUMMER_DAY, transport: 'weno', moments: 2, microphysics: 'warm', budget: true }, grid)
       m.q.fill(.001)
@@ -336,7 +386,7 @@ async function checkMomentFall() {
       }
     }
     buf.destroy()
-    results.push({ mixedParts, iceCharge, full, warmErrors, positivity })
+    results.push({ mixedParts, iceCharge, full, warmErrors, positivity, transition })
     return results
   } finally { read.destroy(); dyn.destroy() }
 }

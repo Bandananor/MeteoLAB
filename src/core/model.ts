@@ -576,7 +576,9 @@ export class AtmosphereModel implements TaskModel {
 
   /** `deposit`: the field is water that lands in the rain gauge (charge is not). */
   private sediment(rain: Float32Array, vt: Float32Array, dt: number, deposit = true) {
-    const parts = this.fallParts(rain, vt, dt)
+    const parts = !deposit && rain === this.chargeGraupel && this.ice2m()
+      ? this.iceChargeFallParts(dt)
+      : this.fallParts(rain, vt, dt)
     for (let p = 0; p < parts; p++) this.sedimentPart(rain, vt, dt / parts, deposit)
   }
 
@@ -589,6 +591,24 @@ export class AtmosphereModel implements TaskModel {
     const { nz, layer } = this.grid, rho = this.env.rho, lw = this.levelWeight, dz = this.grid.dz, vs = this.volumeShare
     let courant = 0
     for (let z = 0; z < nz; z++) { const c = dt * rho[z] / (lw[z] * dz); for (let i = z * layer; i < (z + 1) * layer; i++) if (rain[i] !== 0) courant = Math.max(courant, c * vt[i] / (vs && vs[i] > 0 ? vs[i] : 1)) }
+    return Math.max(1, Math.ceil(courant / .8))
+  }
+
+  /** Include initially neutral nodes that can receive charge from above during substeps. */
+  private iceChargeFallParts(dt: number) {
+    const { nz, layer, hz } = this.grid
+    const ground = this.groundLevel, share = this.volumeShare
+    let courant = 0
+    for (let c = 0; c < layer; c++) {
+      let falling = false
+      const bottom = ground ? ground[c] : 0
+      for (let z = nz - 1; z >= bottom; z--) {
+        const i = z * layer + c
+        const speed = this.chargeFallGraupel[i]
+        falling = speed > 0 && (falling || this.chargeGraupel[i] !== 0)
+        if (falling) courant = Math.max(courant, dt * speed / (hz[z] * (share ? share[i] : 1)))
+      }
+    }
     return Math.max(1, Math.ceil(courant / .8))
   }
 

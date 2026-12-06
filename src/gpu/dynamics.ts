@@ -179,14 +179,19 @@ fn saveCourant(courant: f32, lane: u32) {
 @compute @workgroup_size(256)
 fn prepareIceCharge(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
   let layer = p.nx * p.ny;
-  let i = g.x;
   var courant = 0.0;
-  if (i < layer * p.nz) {
-    let carrier = chargeCarrier[i];
-    var speed = 0.0;
-    if (carrier.y > 0.0) { speed = carrier.x / carrier.y; }
-    chargeCarrier[i].x = speed;
-    if (dst[i] != 0.0) { courant = m.dt * speed / lv[3u * (i / layer) + 1u].z; }
+  if (g.x < layer) {
+    var falling = false;
+    for (var z = p.nz; z > 0u; z--) {
+      let i = (z - 1u) * layer + g.x;
+      let carrier = chargeCarrier[i];
+      var speed = 0.0;
+      if (carrier.y > 0.0) { speed = carrier.x / carrier.y; }
+      chargeCarrier[i].x = speed;
+      // Neutral nodes can receive charge during substeps, until a zero-speed node stops its fall.
+      falling = speed > 0.0 && (falling || dst[i] != 0.0);
+      if (falling) { courant = max(courant, m.dt * speed / lv[3u * (z - 1u) + 1u].z); }
+    }
   }
   saveCourant(courant, lane);
 }
@@ -552,7 +557,7 @@ export class GpuDynamics {
       if (f.iceCharge) {
         const buffers = { 0: this.physParams, 1: this.physLevels, 9: this.fallParams[j],
           13: q, 16: this.ground!, 19: this.maxCourant!, 21: this.chargeCarrier! }
-        this.physDispatch(pass, 'prepareIceCharge', this.physGroup('prepareIceCharge', buffers), n)
+        this.physDispatch(pass, 'prepareIceCharge', this.physGroup('prepareIceCharge', buffers), layer)
         this.physDispatch(pass, 'sedimentIceCharge', this.physGroup('sedimentIceCharge', buffers), layer)
         return
       }
