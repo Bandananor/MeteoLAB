@@ -4,6 +4,7 @@
 //   npx vite, then open /tests/bench/gpucheck.html[?scenario=<name>&minutes=20&spacing=<km>] — the result in window.__gpucheck
 // (headless: tools/cdp.mjs; Chrome takes the integrated GPU unless started with --force_high_performance_gpu).
 import { AtmosphereModel, applyState, createGrid, domainGrid, DT, readState, saveState, SCENARIOS } from '../../src/core'
+import { GpuPositivity } from '../../src/gpu/positivity'
 import { gpuStep as stepWithGpu } from '../../src/gpu/step'
 import { SUMMER_DAY } from '../../src/core/fixtures'
 import { GpuTransport } from '../../src/gpu/transport'
@@ -310,7 +311,33 @@ async function checkMomentFall() {
     if (!(ref.water.rainEvaporated > 0 && Math.max(...Object.values(warmErrors)) < 2e-4)) {
       throw new Error('Warm rain step: ' + JSON.stringify(warmErrors))
     }
-    results.push({ mixedParts, iceCharge, full, warmErrors })
+    const fix = new GpuPositivity(d, grid, actual.env.rho)
+    const buf = d.createBuffer({ size: 4 * n, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+    const positivity = []
+    for (const values of [
+      Float32Array.from({ length: n }, (_, i) => i % 5 ? .001 : i < n / 2 ? -.0007 : 5e-11),
+      new Float32Array(n).fill(-.001), new Float32Array(n), new Float32Array(n).fill(5e-11),
+      Float32Array.from({ length: n }, (_, i) => i % 2 ? -.002 : .001),
+      Float32Array.from({ length: n }, (_, i) => i % 2 ? -.00099999 : .001),
+    ]) {
+      d.queue.writeBuffer(buf, 0, values)
+      const enc = d.createCommandEncoder()
+      fix.encode(enc, buf, read, 4 * n)
+      enc.copyBufferToBuffer(buf, 0, read, 0, 4 * n)
+      d.queue.submit([enc.finish()])
+      await read.mapAsync(1)
+      const got = new Float32Array(read.getMappedRange().slice(0, 4 * (n + 4)))
+      read.unmap()
+      const negative = actual['fillNegative'](values)
+      const error = values.reduce((max, x, i) => Math.max(max, Math.abs(got[i] - x)), 0)
+      const massError = Math.abs(got[n + 2] - negative) / (negative || 1)
+      positivity.push({ error, massError })
+      if (!(error < 5e-10 && massError < 2e-6 && got.subarray(0, n).every(x => x >= 0))) {
+        throw new Error('Positivity: ' + JSON.stringify({ positivity, tail: [...got.slice(-6)], bad: got.findIndex(x => !Number.isFinite(x)), ref: values[0] }))
+      }
+    }
+    buf.destroy()
+    results.push({ mixedParts, iceCharge, full, warmErrors, positivity })
     return results
   } finally { read.destroy(); dyn.destroy() }
 }

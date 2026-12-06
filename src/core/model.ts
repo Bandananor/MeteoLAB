@@ -68,7 +68,7 @@ export const EDGE_ZONE = 12_000, EDGE_TIME = 300
 /** The maintained front (SimConfig.front): depth (m), half-width of the transitions (m), relaxation time on the cold side (s), eastern end (share of the width). */
 export const FRONT_DEPTH = 1500, FRONT_WIDTH = 1500, FRONT_TIME = 1800, FRONT_END = .6
 /** Condensate below this mixing ratio (kg/kg, 1e-7 g/kg) is set to zero by the WENO positivity fix, conservatively. */
-const TINY_WATER = 1e-10
+export const TINY_WATER = 1e-10
 /**
  * The updraught nudging (SimConfig.start 'nudge', AtmosphereModel.nudgeUpdraught): target w (m/s), the ellipsoid's
  * horizontal and vertical radii and its centre's height (m), the relaxation rate (1/s), full strength until t1 and none
@@ -1101,7 +1101,7 @@ export class AtmosphereModel implements TaskModel {
   dynamicsInputs() {
     const { nz, zs, width, depth } = this.grid, zones = this.zoneGround !== null, cfg = this.config, [ox, oy] = cfg.startOffset ?? [0, 0]
     const roles = { u: this.u, v: this.v, w: this.w, theta: this.theta, q: this.q, cloud: this.cloud, ice: this.ice, rain: this.rain, snow: this.snow, graupel: this.graupel, hail: this.hail }
-    const fields = this.carried().map(c => ({ q: c.field, monotone: c.monotone, role: ((Object.keys(roles) as (keyof typeof roles)[]).find(r => roles[r] === c.field) ?? 'other') as keyof typeof roles | 'other' }))
+    const fields = this.carried().map(c => ({ q: c.field, conserve: c.conserve, monotone: c.monotone, role: ((Object.keys(roles) as (keyof typeof roles)[]).find(r => roles[r] === c.field) ?? 'other') as keyof typeof roles | 'other' }))
     const thetaEnv: number[] = [], qEnv: number[] = [], shape: number[] = []
     for (let z = 0; z < nz; z++) { const [t, q] = this.envNow(z); thetaEnv.push(t); qEnv.push(q); shape.push(zones && zs[z] < ZONE_DEPTH ? zoneShape(zs[z]) : 0) }
     const env = { thetaEnv, qEnv, shape, zoneTheta: zones ? this.zoneThetaNow : null, zoneVapour: zones ? this.zoneVapourNow : null,
@@ -1205,9 +1205,16 @@ export class AtmosphereModel implements TaskModel {
     this.runPhysics(dt, false)
   }
 
-  finishTransport(dt: number) {
+  finishTransport(dt: number, corrected?: Float32Array) {
     if (this.scheme() === 'weno') {
       const carried = this.carried()
+      if (corrected) {
+        for (const [k, c] of carried.entries()) {
+          if (c.conserve) this.negativeFilled += corrected[4 * k + 2]
+          if (c.decay !== 1) this.runTask('finish', k, dt)
+        }
+        return
+      }
       this.runner.run('finish', carried.length, dt)
       for (let k = 0; k < carried.length; k++) if (carried[k].conserve) this.negativeFilled += this.taskNegative[k]
     }

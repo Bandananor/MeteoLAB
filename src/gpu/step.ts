@@ -18,9 +18,9 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   m.beginStep(dt, false)
   const { fields, env } = m.dynamicsInputs(), falls = m.fallInputs(dt)
   let t0 = performance.now(), waitMs = 0
-  const first = await g.step(fields, env, dt, false, falls).catch((e: unknown) => { g.errors.push(String(e)); return null })
+  const first = await g.step(fields, env, dt, false, falls, m.rain2m() && !m.volumeShare).catch((e: unknown) => { g.errors.push(String(e)); return null })
   waitMs += performance.now() - t0
-  if (first && !g.errors.length && (!first.fields.every(finite) || !first.ground.every(finite))) {
+  if (first && !g.errors.length && (!first.fields.every(finite) || !first.ground.every(finite) || (first.corrected && fields.some((f, k) => f.conserve && !finite(first.corrected!.subarray(4 * k, 4 * k + 4)))))) {
     g.errors.push('non-finite GPU transport result')
   }
   if (!first || g.errors.length) {
@@ -28,7 +28,7 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
     return { waitMs, failed: g.errors[0] ?? 'no result' }
   }
   m.setCarried(first.fields); m.landed(falls, first.ground)
-  m.finishTransport(dt)
+  m.finishTransport(dt, first.corrected)
   let ready = false
   if (m.rain2m() && m.rainFormation && m.gpuRainResult) {
     t0 = performance.now()

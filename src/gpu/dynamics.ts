@@ -7,6 +7,7 @@
 // differences to the node's level (float32 would lose ~1e-5 of 300 K otherwise). tests/bench/gpucheck.ts compares the
 // result with the TypeScript stages.
 import type { Grid } from '../core/grid'
+import { GpuPositivity } from './positivity'
 import { G } from '../core/constants'
 import { NUDGE, type AtmosphereModel } from '../core/model'
 import { adapterDetails, requestPerformanceAdapter } from './adapter'
@@ -390,7 +391,7 @@ export interface MixingInputs {
 export type Role = 'u' | 'v' | 'w' | 'theta' | 'q' | 'cloud' | 'ice' | 'rain' | 'snow' | 'graupel' | 'hail' | 'other'
 
 /** A carried field: its values (theta: the full theta; the GPU keeps its departure), scheme and role. */
-export interface DynamicsField { q: Float32Array; monotone: boolean; role: Role }
+export interface DynamicsField { conserve?: boolean; q: Float32Array; monotone: boolean; role: Role }
 
 /** What the buoyancy and nudging need this step (from the model; see model.ts envNow, zones, nudgeLevel). */
 export interface DynamicsEnv {
@@ -426,6 +427,7 @@ export class GpuDynamics {
   private readonly cond: GPUBuffer; private readonly dragParams: GPUBuffer
   private ground: GPUBuffer | null = null; private groundRead: GPUBuffer | null = null
   private readonly fallBuffers: GPUBuffer[] = []; private readonly fallParams: GPUBuffer[] = []
+  private positivity?: GpuPositivity
   private momentSpeeds?: GPUBuffer
   private maxCourant?: GPUBuffer
   private chargeCarrier?: GPUBuffer
@@ -694,7 +696,7 @@ export class GpuDynamics {
    * after the three stages, in the same order (views of one array), and the time: with `timed` the computation's alone
    * (ms, submission to completion), otherwise the whole round trip with the read-back.
    */
-  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = []): Promise<{ fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
+  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = [], correct = false): Promise<{ corrected?: Float32Array; fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
     const d = this.device, g = this.grid, { n, nz, layer } = g, queue = d.queue, el = this.elliptic
     const roleOf = (r: Role) => fields.findIndex(f => f.role === r)
     // Uniforms and per-level data.
@@ -763,9 +765,15 @@ export class GpuDynamics {
     pass.end()
     let gpuMs = 0
     if (timed) { queue.submit([enc.finish()]); await queue.onSubmittedWorkDone(); gpuMs = performance.now() - t0 }
-    const bytes = 4 * n * slots.length
+    const fieldBytes = 4 * n * slots.length, bytes = fieldBytes + (correct ? 16 * slots.length : 0)
     if (!this.readBuffer || this.readBuffer.size < bytes) { this.readBuffer?.destroy(); this.readBuffer = d.createBuffer({ size: bytes, usage: MAP_READ | COPY_DST }) }
     const read = this.readBuffer, e2 = timed ? d.createCommandEncoder() : enc
+    if (correct) {
+      const fix = this.positivity ??= new GpuPositivity(d, this.grid, this.env.rho)
+      slots.forEach((s, k) => {
+        if (fields[k].conserve) fix.encode(e2, s.q, read, fieldBytes + 16 * k)
+      })
+    }
     slots.forEach((s, k) => e2.copyBufferToBuffer(s.q, 0, read, 4 * n * k, 4 * n))
     const groundBytes = 4 * layer * falls.length
     if (falls.length) e2.copyBufferToBuffer(this.ground!, 0, this.groundRead!, 0, groundBytes)
@@ -777,6 +785,6 @@ export class GpuDynamics {
     const out = slots.map((_, k) => all.subarray(k * n, (k + 1) * n))
     if (th >= 0) for (let i = 0; i < n; i++) out[th][i] += base[Math.floor(i / layer)]
     this.errors.push(...this.transport.errors.splice(0), ...el.errors.splice(0))
-    return { fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
+    return { corrected: correct ? all.subarray(n * slots.length) : undefined, fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
   }
 }
