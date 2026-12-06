@@ -15,7 +15,8 @@ it('resumes physics once after an invalid fused warm rain result', async () => {
   const gpu: Pick<GpuDynamics, 'errors' | 'step'> = {
     errors: [],
     async step(fields, _env, _dt, _timed, falls = []) {
-      return { warm: new Float32Array(4 * grid.n), fields: fields.map(f => f.q.slice()), ground: falls.map(() => new Float32Array(grid.layer)), gpuMs: 0 }
+      m.gpuRainResult!.fill(0)
+      return { warm: true, fields: fields.map(f => f.q.slice()), ground: falls.map(() => new Float32Array(grid.layer)), gpuMs: 0 }
     },
   }
   const result = await gpuStep(m, gpu as GpuDynamics, DT)

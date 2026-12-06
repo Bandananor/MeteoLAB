@@ -682,7 +682,7 @@ export class GpuDynamics {
    * after the three stages, in the same order (views of one array), and the time: with `timed` the computation's alone
    * (ms, submission to completion), otherwise the whole round trip with the read-back.
    */
-  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = [], correct = false, rain?: AtmosphereModel): Promise<{ warm?: Float32Array; corrected?: Float32Array; fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
+  async step(fields: readonly DynamicsField[], env: DynamicsEnv, dt: number, timed = false, falls: readonly DynamicsFall[] = [], correct = false, rain?: AtmosphereModel): Promise<{ warm?: boolean; corrected?: Float32Array; fields: Float32Array[]; ground: Float32Array[]; gpuMs: number }> {
     const d = this.device, g = this.grid, { n, nz, layer } = g, queue = d.queue, el = this.elliptic
     const roleOf = (r: Role) => fields.findIndex(f => f.role === r)
     // Uniforms and per-level data.
@@ -752,7 +752,7 @@ export class GpuDynamics {
     let gpuMs = 0
     if (timed) { queue.submit([enc.finish()]); await queue.onSubmittedWorkDone(); gpuMs = performance.now() - t0 }
     const fieldBytes = 4 * n * slots.length, tail = fieldBytes + (correct ? 16 * slots.length : 0)
-    const fused = correct && rain && tail + 16 * n <= d.limits.maxBufferSize && 16 * n <= d.limits.maxStorageBufferBindingSize
+    const fused = correct && rain?.gpuRainResult && tail + 16 * n <= d.limits.maxBufferSize && 16 * n <= d.limits.maxStorageBufferBindingSize
     const bytes = tail + (fused ? 16 * n : 0)
     if (!this.readBuffer || this.readBuffer.size < bytes) { this.readBuffer?.destroy(); this.readBuffer = d.createBuffer({ size: bytes, usage: MAP_READ | COPY_DST }) }
     const read = this.readBuffer, e2 = timed ? d.createCommandEncoder() : enc
@@ -770,13 +770,21 @@ export class GpuDynamics {
     const groundBytes = 4 * layer * falls.length
     if (falls.length) e2.copyBufferToBuffer(this.ground!, 0, this.groundRead!, 0, groundBytes)
     queue.submit([e2.finish()]); await Promise.all([read.mapAsync(1, 0, bytes), falls.length ? this.groundRead!.mapAsync(1, 0, groundBytes) : null])
-    const all = new Float32Array(read.getMappedRange(0, bytes).slice(0)); read.unmap()
-    let landed = new Float32Array(0)
-    if (falls.length) { landed = new Float32Array(this.groundRead!.getMappedRange(0, groundBytes).slice(0)); this.groundRead!.unmap() }
+    // Stage rain directly in the shared physics buffer. gpuStep validates it before use.
+    let all: Float32Array, landed = new Float32Array(0)
+    try {
+      const mapped = read.getMappedRange(0, bytes)
+      all = new Float32Array(mapped.slice(0, tail))
+      if (fused) rain.gpuRainResult!.set(new Float32Array(mapped, tail, 4 * n))
+      if (falls.length) landed = new Float32Array(this.groundRead!.getMappedRange(0, groundBytes).slice(0))
+    } finally {
+      read.unmap()
+      if (falls.length) this.groundRead!.unmap()
+    }
     if (!timed) gpuMs = performance.now() - t0
     const out = slots.map((_, k) => all.subarray(k * n, (k + 1) * n))
     if (th >= 0) for (let i = 0; i < n; i++) out[th][i] += base[Math.floor(i / layer)]
     this.errors.push(...this.transport.errors.splice(0), ...el.errors.splice(0))
-    return { warm: fused ? all.subarray(tail / 4) : undefined, corrected: correct ? all.subarray(n * slots.length, tail / 4) : undefined, fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
+    return { warm: !!fused, corrected: correct ? all.subarray(n * slots.length, tail / 4) : undefined, fields: out, ground: falls.map((_, j) => landed.subarray(j * layer, (j + 1) * layer)), gpuMs }
   }
 }

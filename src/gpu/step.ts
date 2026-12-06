@@ -32,7 +32,7 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
   m.setCarried(first.fields); m.landed(falls, first.ground)
   m.finishTransport(dt, first.corrected)
   if (first.warm && rain?.gpuRainResult) {
-    const result = first.warm
+    const result = rain.gpuRainResult
     for (let i = 0; i < m.grid.n; i++) {
       const j = 4 * i
       const cloud = result[j], water = result[j + 1], count = result[j + 2], evaporation = result[j + 3]
@@ -44,7 +44,6 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
         break
       }
     }
-    if (!g.errors.length) rain.gpuRainResult.set(result)
   }
   m.runPhysics(dt, !!(first.warm && rain && !g.errors.length))
   if (g.errors.length) {

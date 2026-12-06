@@ -48,15 +48,16 @@ async function timeWarmRain() {
   try {
     for (const wet of [false, true]) {
       const pairs = []
-      for (let j = 0; j < 14; j++) {
+      const models = [make(), make()]
+      if (wet) for (const model of models) {
+        model.rain.fill(.001, 0, grid.layer * 12)
+        model.rainNumber.fill(3000, 0, grid.layer * 12)
+        model.cloud.fill(.003, grid.layer * 6, grid.layer * 16)
+      }
+      for (let j = 0; j < 24; j++) {
         const times = []
         for (const useGpu of (j % 2 ? [true, false] : [false, true])) {
-          const model = make()
-          if (wet) {
-            model.rain.fill(.001, 0, grid.layer * 12)
-            model.rainNumber.fill(3000, 0, grid.layer * 12)
-            model.cloud.fill(.003, grid.layer * 6, grid.layer * 16)
-          }
+          const model = models[Number(useGpu)]
           dyn.step = async (fields, env, dt, timed, falls, correct, rain) => {
             const out = await original(fields, env, dt, timed, falls, correct, useGpu ? rain : undefined)
             if (!!out.warm !== useGpu) throw new Error('Unexpected warm rain path')
@@ -66,10 +67,11 @@ async function timeWarmRain() {
           const step = await stepWithGpu(model, dyn, DT)
           times[Number(useGpu)] = performance.now() - start
           if (step.failed) throw new Error(step.failed)
+          model.time += DT
         }
         if (j >= 3) pairs.push(times)
       }
-      result.timings.push({ wet, cells: grid.n, pairs: pairs.length, cpuMs: median(pairs.map(x => x[0])),
+      result.timings.push({ wet, cells: grid.n, steps: models[0].time / DT, pairs: pairs.length, cpuMs: median(pairs.map(x => x[0])),
         gpuMs: median(pairs.map(x => x[1])), deltaMs: median(pairs.map(x => x[1] - x[0])),
         faster: pairs.filter(x => x[1] < x[0]).length })
     }
