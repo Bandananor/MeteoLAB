@@ -1739,6 +1739,9 @@ export class AtmosphereModel implements TaskModel {
     this.microphysics = s.microphysics; this.transport = s.transport; this.rainFormation = s.rainFormation; this.windRelaxation = s.windRelaxation; this.spongeRate = s.spongeRate ?? .06; this.fixedViscosity = s.fixedViscosity; this.transportSlabs = s.transportSlabs; this.pressureInStages = s.pressureInStages; this.rainIntercept = s.rainIntercept; this.turbulenceWidth = s.turbulenceWidth; this.verticalLength = s.verticalLength; this.verticalMixing = s.verticalMixing; this.moistStability = s.moistStability ?? 'thetae'; this.rainMoments = s.rainMoments ?? 1; this.iceMoments = s.iceMoments ?? 1; this.rainBreakup = s.rainBreakup ?? 'none'
   }
 
+  /** Reproject velocities after a CPU nest exchange without applying the step's wind limits again. */
+  rebalanceNest(dt: number) { this.project(dt, false) }
+
   /** Makes the node velocities exactly free of dual-cell divergence (see PressureSolver); ground and top are rigid walls. */
   private project(dt: number, limit = true, stage = 2) {
     // With terrain the masked projection (terrain.ts), on this thread: conjugate gradients around the flat solve.
