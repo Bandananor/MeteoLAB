@@ -291,6 +291,17 @@ export class FluxTransport {
     return count
   }
 
+  /** WENO scalar mass flux through the positive horizontal face of a flat-grid node. */
+  horizontalScalarFlux(q: Float32Array, x: number, y: number, k: number, axis: 0 | 1): number {
+    const { nx, layer } = this.grid
+    const level = k * layer, row = level + y * nx, i = row + x
+    const at = (d: number) => axis === 0 ? q[row + this.xo[d + 2][x]] : q[level + x + this.yo[d + 2][y]]
+    const mass = axis === 0 ? this.mx[i] : this.my[i]
+    return mass >= 0
+      ? mass * weno(at(-2), at(-1), at(0), at(1), at(2))
+      : mass * weno(at(3), at(2), at(1), at(0), at(-1))
+  }
+
   private tendencyWeno(q: Float32Array, tend: Float64Array, z0: number, z1: number) {
     const { nx, ny, nz, dx, dy, layer } = this.grid, { mx, my, mz, div, fx, fy, fz, xo, yo, h, rho } = this
     const [xm2, xm1, , xp1, xp2, xp3] = xo, [ym2, ym1, , yp1, yp2, yp3] = yo

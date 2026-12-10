@@ -1,6 +1,11 @@
 import { saturationAdjust } from './microphysics'
 import { overlapWeights, validateNestGeometry, type NestGeometryOptions } from './nest-geometry'
-import type { AtmosphereModel } from './model'
+import { REFLUX_OWNED_FIELDS, WaterReflux } from './nest-reflux'
+import type { AtmosphereModel, TransportFluxObserver } from './model'
+
+export interface CoupledNestOptions extends NestGeometryOptions {
+  waterReflux?: boolean
+}
 
 const NONNEGATIVE_FIELDS = [
   'q', 'cloud', 'rain', 'ice', 'snow', 'graupel', 'hail', 'rainNumber', 'iceNumber',
@@ -32,6 +37,10 @@ export class CoupledNest {
   readonly child: AtmosphereModel
   readonly geometry
   private readonly feedback: number
+  private readonly reflux?: WaterReflux
+  private readonly observeParent?: TransportFluxObserver
+  private readonly observeChild?: TransportFluxObserver
+  lastReflux?: ReturnType<WaterReflux['finish']>
   private readonly fields
   private readonly halo: {
     at: number; edge: number; mirrorX: number; mirrorY: number; corner: number; wx: number; wy: number
@@ -41,7 +50,7 @@ export class CoupledNest {
   private readonly weights: { offset: number; weight: number }[] = []
   private readonly feedbackBase?: Float32Array
 
-  constructor(parent: AtmosphereModel, child: AtmosphereModel, options: NestGeometryOptions) {
+  constructor(parent: AtmosphereModel, child: AtmosphereModel, options: CoupledNestOptions) {
     if (parent === child) throw new Error('The parent and child must be independent models')
     this.parent = parent
     this.child = child
@@ -49,8 +58,15 @@ export class CoupledNest {
     this.validateModels()
     if (!Number.isFinite(parent.time)) throw new Error('Invalid parent clock')
     this.feedback = options.feedback ?? 0.25
+    if (options.waterReflux) {
+      const reflux = new WaterReflux(parent, child, this.geometry)
+      this.reflux = reflux
+      this.observeParent = (flux, dt, fields) => reflux.capture(flux, dt, fields, false)
+      this.observeChild = (flux, dt, fields) => reflux.capture(flux, dt, fields, true)
+    }
     this.fields = FIELDS.map(name => ({
       parent: parent[name], child: child[name], clamp: nonnegative.has(name),
+      refluxOwned: this.reflux !== undefined && REFLUX_OWNED_FIELDS.has(name),
       before: new Float32Array(parent.grid.n),
     }))
 
@@ -167,6 +183,7 @@ export class CoupledNest {
     if (!base) return 0
     const { parent, child } = this
     for (const field of this.fields) {
+      if (field.refluxOwned) continue
       base.set(field.parent)
       for (let k = 0; k < parent.grid.nz; k++) {
         const pp = k * parent.grid.layer, cp = k * child.grid.layer
@@ -194,16 +211,19 @@ export class CoupledNest {
     }
     this.validateModels()
     for (const field of this.fields) field.before.set(field.parent)
-    parent.step(dt)
+    this.lastReflux = undefined
+    this.reflux?.begin()
+    parent.step(dt, this.observeParent)
     parent.time += dt
     const delta = dt / substeps
     for (let m = 1; m <= substeps; m++) {
-      child.step(delta)
+      child.step(delta, this.observeChild)
       child.time += delta
       this.updateHalo(m / substeps, delta)
       child.rebalanceNest(delta)
     }
     const feedbackPoints = this.restrict()
+    this.lastReflux = this.reflux?.finish()
     if (feedbackPoints) parent.rebalanceNest(dt)
     return { boundaryPoints: this.halo.length * child.grid.nz, feedbackPoints }
   }

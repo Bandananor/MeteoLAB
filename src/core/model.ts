@@ -187,6 +187,8 @@ export interface ModelDiagnostics {
   clipped: number
 }
 
+export type TransportFluxObserver = (flux: FluxTransport, dt: number, fields: readonly Float32Array[]) => void
+
 /** Cloud-scale atmosphere on a periodic box: prognostic u, v, w, theta, q, cloud water, cloud ice, rain, snow, graupel, hail and the cold-pool indicator. */
 export class AtmosphereModel implements TaskModel {
   readonly grid: Grid; readonly config: SimConfig; readonly env: Environment
@@ -948,9 +950,9 @@ export class AtmosphereModel implements TaskModel {
    * src/gpu/dynamics.ts, from the worker): beginStep, then the GPU's stages with dynamicsInputs() written back by
    * setCarried(), then endStep — the same step when gpuDynamics() says the model's transport is the one the GPU does.
    */
-  step(dt: number) {
+  step(dt: number, observeFlux?: TransportFluxObserver) {
     this.beginStep(dt)
-    this.dynamics(dt)
+    this.dynamics(dt, observeFlux)
     this.endStep(dt)
   }
 
@@ -1133,7 +1135,7 @@ export class AtmosphereModel implements TaskModel {
   setCarried(values: readonly Float32Array[]) { this.carried().forEach((c, k) => c.field.set(values[k])) }
 
   /** The transport of a step on the CPU (between beginStep and endStep). */
-  dynamics(dt: number) {
+  dynamics(dt: number, observeFlux?: TransportFluxObserver) {
     const { nz, layer } = this.grid
     const withIce = this.withIce(), falling = this.falling()
     if (this.scheme() === 'weno') {
@@ -1147,6 +1149,7 @@ export class AtmosphereModel implements TaskModel {
       const carried = this.carried(), tasks = carried.length * this.slabs(), fields = carried.map(c => c.field)
       if (this.ghost) this.fillGround(fields, true)
       for (const stage of [0, 1, 2] as const) {
+        if (stage === 2 && observeFlux) observeFlux(this.flux, dt, fields)
         this.runner.run(`tendency${stage}`, tasks, dt); this.runner.run(`update${stage}`, tasks, dt)
         // The pressure acts within the stages: each stage's velocity made divergence-free (the last by project() below).
         if (this.pressureInStages && stage < 2) { const top = (nz - 1) * layer; for (let b = 0; b < layer; b++) { this.w[b] = 0; this.w[b + top] = 0 } this.project(dt, false, stage) }

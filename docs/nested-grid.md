@@ -98,7 +98,8 @@ q+cloud при тёплой коррекции до 1e-8 кг/кг, нулеву
 
 Отдельный модуль nest-reflux.ts, флаг по умолчанию false. Контролируемые поля
 q, cloud, rain, ice, snow, graupel, hail. Связанные моменты — Number для rain,
-ice, snow, graupel, hail и Volume для graupel, hail. При feedback=0 и включённом
+ice, graupel, hail и Volume для graupel, hail. В архиве также есть snowNumber,
+которому пока нет аналога в CPU-ядре MeteoLab. При feedback=0 и включённом
 reflux поправка всё равно работает. Прямой контроль без обратной связи требует обоих нулей.
 
 * На каждом крупном шаге обнулить накопители Float64 по полю, грани и уровню.
