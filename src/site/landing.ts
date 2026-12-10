@@ -11,7 +11,7 @@ document.querySelector('#scenarioCards')!.innerHTML = SCENARIOS.map(s => {
   const c: SimConfig = { ...DEFAULTS, ...s.values }
   const env = new Environment(c, grid, environmentProfile(c, grid.height)), p = parcelIndices(env, grid.height), k = stormIndices(env, p)
   const meso = s.mesocyclone === true
-  return `<a class="scenario-card${meso ? ' is-meso' : ''}" href="simulator/?scenario=${encodeURIComponent(s.name)}"><h3>${s.title}</h3><p>${s.summary}</p>`
+  return `<a class="scenario-card${meso ? ' is-meso' : ''}" href="${L('../simulator/', 'simulator/')}?scenario=${encodeURIComponent(s.name)}"><h3>${s.title}</h3><p>${s.summary}</p>`
     + `<div class="scenario-card__nums"><span>ML CAPE ${number(p.ml.cape / 1000)} ${L('кДж/кг', 'kJ/kg')}</span><span>${L('сдвиг 0–6 км', '0–6 km shear')} ${Math.round(k.shear06)} ${L('м/с', 'm/s')}</span></div>`
     + `<div class="scenario-card__foot"><span><span class="dot${meso ? ' dot--danger' : ''}"></span>${meso ? L('мезоциклон', 'mesocyclone') : s.mesocyclone === false ? L('без мезоциклона', 'no mesocyclone') : L('вращение — как сложится', 'rotation — as it turns out')}</span><span class="scenario-card__open">${L('Открыть →', 'Open →')}</span></div></a>`
 }).join('')

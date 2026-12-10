@@ -21,7 +21,7 @@ document.addEventListener('click', e => {
   // The same page in the other language, remembered so the home page no longer guesses.
   if (target.closest('[data-lang-switch]')) {
     e.preventDefault(); rememberLang(lang() === 'en' ? 'ru' : 'en')
-    location.href = otherLanguagePath(location.pathname, import.meta.env.BASE_URL) + location.hash
+    location.href = otherLanguagePath(location.pathname, import.meta.env.BASE_URL) + location.search + location.hash
   }
   // The header menu (narrow screens): the toggle opens it, anything else closes it.
   const menu = document.querySelector<HTMLElement>('#siteMenu'), toggle = target.closest('[data-menu-toggle]')

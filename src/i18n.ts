@@ -20,17 +20,23 @@ export const decimal = (v: number, digits: number) => current === 'en' ? v.toFix
 /** The same page in the other language: /MeteoLAB/guide/ ⇄ /MeteoLAB/en/guide/ (with the query and the hash). */
 export function otherLanguagePath(path: string, base: string) {
   const rest = path.startsWith(base) ? path.slice(base.length) : path.replace(/^\//, '')
+  if (/^en\/(?:index\.html)?$/.test(rest)) return base + 'ru/'
+  if (/^(?:ru\/(?:index\.html)?|index\.html)$/.test(rest)) return base + 'en/'
   return rest.startsWith('en/') ? base + rest.slice(3) : `${base}en/${rest}`
 }
 
 const CHOICE = 'meteolab-lang'
 /** Remembers the visitor's choice of language (so the home page no longer guesses it). */
 export function rememberLang(l: Lang) { try { localStorage.setItem(CHOICE, l) } catch { /* guessed again next time */ } }
-/**
- * The language a first visit to the home page should get: the remembered choice, else Russian for browsers set to
- * Russian or a neighbouring language (Ukrainian, Belarusian, Kazakh), English for the rest.
- */
-export function preferredLang(languages: readonly string[]): Lang {
-  try { const saved = localStorage.getItem(CHOICE); if (saved === 'ru' || saved === 'en') return saved } catch { /* guess */ }
-  return languages.some(l => /^(ru|uk|be|kk)\b/i.test(l)) ? 'ru' : 'en'
+/** An explicit preference wins. The public entry opens in English on first visit. */
+export function preferredLang(): Lang {
+  try { if (localStorage.getItem(CHOICE) === 'ru') return 'ru' } catch { /* English is available without storage */ }
+  return 'en'
+}
+
+export function homeEntryPath(base: string, search: string, hash: string, language: Lang) {
+  // Old experiment links used the site root before the simulator had its own URL.
+  const shared = new URLSearchParams(search).has('cfg')
+  const page = shared ? (language === 'en' ? 'en/simulator/' : 'simulator/') : `${language}/`
+  return base + page + search + hash
 }

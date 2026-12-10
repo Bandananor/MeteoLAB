@@ -41,7 +41,7 @@ export default defineConfig({
   // The physics worker starts the helper workers itself: module workers inside a module worker.
   worker: { format: 'es' },
   // The pages: the home page, the simulator, the guides (the interface, meteorology from zero, first steps, recipes)
-  // and the model and release pages — in Russian at the root and in English under en/ (src/i18n.ts).
+  // Model and guide URLs stay compatible. Russian has a separate landing page at ru/.
   build: { rolldownOptions: { input: { ...Object.fromEntries(['', 'en/'].flatMap(lang => PAGES.map(page =>
-    [`${lang}${page || 'index'}`.replace(/\/$/, ''), `${lang}${page}index.html`]))), viewer: 'viewer/index.html' } } },
+    [`${lang}${page || 'index'}`.replace(/\/$/, ''), `${lang}${page}index.html`]))), ru: 'ru/index.html', viewer: 'viewer/index.html' } } },
 })
