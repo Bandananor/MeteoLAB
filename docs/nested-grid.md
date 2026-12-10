@@ -129,6 +129,14 @@ reflux поправка всё равно работает. Прямой кон�
 
 Стенд tests/bench, входные пути через параметры. Локальный образец в .bench/discord-nest-21424/
 — storm-water-reflux.mjs, storm-t20.meteolab и storm-reflux-12s.jsonl.
+Чтобы запустить текущую TypeScript-модель на этом снимке, выполнить обе команды в Node 24.
+Каждой нужен свой новый файл JSONL для записи результатов по ходу прогона.
+
+```text
+node tests/bench/nest-water-budget.mjs .bench/discord-nest-21424/storm-t20.meteolab off 600 .bench/t20-off.jsonl
+node tests/bench/nest-water-budget.mjs .bench/discord-nest-21424/storm-t20.meteolab on 600 .bench/t20-on.jsonl
+```
+
 Воспроизвести сдвиг периодического поля и инициализацию стенда. Если формат несовместим,
 сначала сравнить декодированные поля и метаданные. Не заменять снимок новой генерацией.
 Классическая суперячейка T+20 мин, seed 42, 24×18 км, 24 уровня, дождь и лёд 2M.
