@@ -3,6 +3,17 @@ import type { AtmosphereModel } from './model'
 import { overlapWeights, refluxBox, type NestGeometry } from './nest-geometry'
 
 const WATER_FIELDS = ['q', 'cloud', 'rain', 'ice', 'snow', 'graupel', 'hail'] as const
+export interface RefluxClip {
+  field: typeof WATER_FIELDS[number]
+  axis: 0 | 1
+  sign: -1 | 1
+  outside: number
+  level: number
+  fineKg: number
+  coarseKg: number
+  availableKg: number
+  clippedKg: number
+}
 const MOMENTS = {
   q: [], cloud: [], rain: ['rainNumber'], ice: ['iceNumber'], snow: [],
   graupel: ['graupelNumber', 'graupelVolume'], hail: ['hailNumber', 'hailVolume'],
@@ -103,7 +114,7 @@ export class WaterReflux {
     return total
   }
 
-  finish() {
+  finish(onClip?: (event: RefluxClip) => void) {
     const { parent, child } = this
     const { dx, dy, hz, nz, layer } = parent.grid
     let requestedKg = 0, requestedAbsKg = 0, appliedKg = 0, clippedKg = 0, roundoffKg = 0, roundoffAbsKg = 0
@@ -132,6 +143,11 @@ export class WaterReflux {
         requestedAbsKg += Math.abs(delta)
         appliedKg += (stored - old) * mass
         clippedKg += (limited - wanted) * mass
+        if (wanted < 0 && onClip) onClip({
+          field: name, axis: face.axis, sign: face.sign, outside: face.outside, level: k,
+          fineKg: this.fineKg[slot], coarseKg: this.coarseKg[slot], availableKg: old * mass,
+          clippedKg: -wanted * mass,
+        })
         roundoffKg += rounding
         roundoffAbsKg += Math.abs(rounding)
         if (old > 0) for (const moment of moments) parent[moment][i] *= stored / old

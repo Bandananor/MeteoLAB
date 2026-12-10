@@ -1,6 +1,6 @@
 import { saturationAdjust } from './microphysics'
 import { overlapWeights, validateNestGeometry, type NestGeometryOptions } from './nest-geometry'
-import { REFLUX_OWNED_FIELDS, WaterReflux } from './nest-reflux'
+import { REFLUX_OWNED_FIELDS, WaterReflux, type RefluxClip } from './nest-reflux'
 import type { AtmosphereModel, TransportFluxObserver } from './model'
 
 export interface CoupledNestOptions extends NestGeometryOptions {
@@ -201,7 +201,7 @@ export class CoupledNest {
     return this.restriction.length * parent.grid.nz
   }
 
-  step(dt: number, substeps: number) {
+  step(dt: number, substeps: number, onClip?: (event: RefluxClip) => void) {
     if (!Number.isFinite(dt) || dt <= 0 || !Number.isInteger(substeps) || substeps < 1 || substeps > 100) {
       throw new Error('Invalid nested timestep')
     }
@@ -223,7 +223,7 @@ export class CoupledNest {
       child.rebalanceNest(delta)
     }
     const feedbackPoints = this.restrict()
-    this.lastReflux = this.reflux?.finish()
+    this.lastReflux = this.reflux?.finish(onClip)
     if (feedbackPoints) parent.rebalanceNest(dt)
     return { boundaryPoints: this.halo.length * child.grid.nz, feedbackPoints }
   }

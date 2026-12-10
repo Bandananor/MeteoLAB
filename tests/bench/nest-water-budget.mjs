@@ -135,9 +135,25 @@ for (const m of [p, f]) for (const name of [...STATE_FIELDS, ...STATE_COLUMNS]) 
 }
 report({ mode, start: p.time, duration, geometry: header.geometry, shift: [sx, sy],
   snapshotSha256: createHash('sha256').update(bytes).digest('hex'), initialSha256: hash.digest('hex'), initialP, initialF })
+const audit = process.argv.includes('--audit')
+const clips = new Map()
+function recordClip({ field, axis, sign, outside, level, fineKg, coarseKg, availableKg, clippedKg }) {
+  const side = axis === 0 ? (sign < 0 ? 'west' : 'east') : (sign < 0 ? 'south' : 'north')
+  const key = [field, side, outside, level].join('/')
+  const row = clips.get(key) ?? { field, side, x: outside % pg.nx, y: Math.floor(outside / pg.nx),
+    z: pg.zs[level], count: 0, clipped: 0, empty: 0, incoming: 0, outgoing: 0, reversal: 0, available: 0 }
+  row.count++
+  row.clipped += clippedKg
+  row.available += availableKg
+  if (availableKg === 0) row.empty += clippedKg
+  if (fineKg < 0 && coarseKg > 0) row.reversal += clippedKg
+  else if (fineKg < 0) row.incoming += clippedKg
+  else row.outgoing += clippedKg
+  clips.set(key, row)
+}
 const t0 = performance.now()
 for (let elapsed = DT; elapsed <= duration; elapsed += DT) {
-  nest.step(DT, 3)
+  nest.step(DT, 3, audit ? recordClip : undefined)
   assert.deepEqual([p.time, f.time], [1200 + elapsed, 1200 + elapsed])
   assert.deepEqual([p.water.surface, f.water.surface], surface)
   verify(p, 'parent', elapsed)
@@ -147,9 +163,11 @@ for (let elapsed = DT; elapsed <= duration; elapsed += DT) {
   const airDeltaKg = a.air - initialP.air + (c.air - initialF.air)
   const precipDeltaKg = a.precipitation - initialP.precipitation + (c.precipitation - initialF.precipitation)
   report({
+    ...(audit ? { clips: [...clips.values()] } : {}),
     mode, elapsed, airDeltaKg, precipDeltaKg, residualKg: airDeltaKg + precipDeltaKg,
     parentResidualKg: a.fullAir - initialP.fullAir + (a.fullPrecipitation - initialP.fullPrecipitation),
     peakW: c.peakW, condensateKgM2: c.condensateKgM2, reflux: nest.lastReflux,
     ms: performance.now() - t0, rssMiB: process.memoryUsage.rss() / 2 ** 20,
   })
+  clips.clear()
 }

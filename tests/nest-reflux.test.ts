@@ -65,7 +65,14 @@ describe('water reflux at a fixed interface', () => {
     parent.rainNumber[left] = 30
     reflux.begin()
     reflux.capture({ horizontalScalarFlux: () => 1 }, 3, [child.rain], true)
-    const report = reflux.finish()
+    let traced = 0
+    const report = reflux.finish(event => {
+      expect(event.field).toBe('rain')
+      expect(event.sign).toBe(-1)
+      expect(event.clippedKg).toBeCloseTo(event.coarseKg - event.fineKg - event.availableKg, 6)
+      traced += event.clippedKg
+    })
+    expect(traced).toBe(report.clippedKg)
     expect(parent.rain[left]).toBe(0)
     expect(parent.rainNumber[left]).toBe(0)
     expect(parent.rain[right]).toBeGreaterThan(0)
