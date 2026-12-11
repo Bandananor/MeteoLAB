@@ -186,6 +186,29 @@ describe('IRAM radar PPI', () => {
     expect(ppi.dbz[best]).toBeGreaterThan(45); expect(Math.abs(ppi.zdr[best])).toBeLessThan(.5)
   })
 
+  it.each([RADARS.wsr88d, RADARS.dmrl])('retains ΦDP in snow after rain for $name when local KDP is zero', profile => {
+    const model = new AtmosphereModel({ ...QUIET }, createGrid({ nx: 40, ny: 30, nz: 24, width: 24_000, depth: 18_000, height: 15_000, bottomSpacing: 100 }))
+    const { nx, dx } = model.grid
+    for (let i = 0; i < model.grid.n; i++) {
+      const x = (i % nx) * dx
+      if (x >= 3600 && x <= 7800) model.rain[i] = 2e-3
+      if (x >= 9600 && x <= 13_200) model.snow[i] = 2e-3
+    }
+    const ppi = new PPI(model, 192, 144)
+    const row = 72, endOfRain = row * ppi.w + 61, downstreamSnow = row * ppi.w + 85, clearAir = row * ppi.w + 125
+    ppi.setProfile(profile); ppi.site = { x: 2000, y: ppi.ground(0, row).y }
+    ppi.dual = ppi.phase = true; ppi.layout(); ppi.sample()
+
+    expect(ppi.kdp[endOfRain]).toBeGreaterThan(0)
+    expect(ppi.phidp[endOfRain]).toBeGreaterThan(1)
+    expect(ppi.dbz[downstreamSnow]).toBeGreaterThan(10)
+    expect(ppi.kdp[downstreamSnow]).toBeNaN()
+    expect(ppi.phidp[downstreamSnow]).toBeGreaterThanOrEqual(ppi.phidp[endOfRain])
+    expect(ppi.phidp[downstreamSnow + 8]).toBe(ppi.phidp[downstreamSnow])
+    expect(ppi.dbz[clearAir]).toBeLessThan(10)
+    expect(ppi.phidp[clearAir]).toBeNaN()
+  })
+
   it('adds ΦDP, spectral width and DMRL-C shear/turbulence model products', () => {
     const model = new AtmosphereModel({ ...QUIET }, createGrid({ nx: 48, ny: 48, nz: 24, width: 57_600, depth: 57_600, height: 15_000, bottomSpacing: 100 }))
     const { nx, ny, nz, layer, zs } = model.grid

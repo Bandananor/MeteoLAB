@@ -356,6 +356,7 @@ export class PPI {
     // has moved, and the radial wind is over the ground (model wind plus the frame velocity), minus the storm motion for SRV.
     const [ox, oy] = this.shift(), [fu, fv] = m.frame, [su, sv] = this.stormMotion ?? [0, 0], cu = fu - su, cv = fv - sv, { range } = this.profile, velocityRange = this.velocityTilts.includes(this.tilt) ? this.profile.velocityRange : -1
     const path = this.attenuate ? this.pathAttenuation(this.tilt) : null
+    const showPhase = this.phase && this.profile.products.includes('PHIDP')
     for (let i = 0; i < this.dbz.length; i++) {
       const z = gz[i]
       if (z < 0 || this.range[i] > range) { this.dbz[i] = DBZ_FLOOR; this.velocity[i] = this.zdr[i] = this.rho[i] = this.kdp[i] = this.phidp[i] = this.spectrumWidth[i] = this.windShear[i] = this.turbulence[i] = this.nrot[i] = NaN; continue }
@@ -367,6 +368,8 @@ export class PPI {
       const seen = !this.clutter || d >= noiseFloor(this.range[i])
       if (!seen) d = DBZ_FLOOR
       this.dbz[i] = d
+      // Mark weather echoes for the phase display before integrating along the radials.
+      if (showPhase) this.phidp[i] = pw > 0 && d >= DUAL_MIN_DBZ ? 0 : NaN
       const share = pc > 0 ? pc / (pw + pc) : 0
       if (this.dual) {
         const echo = seen && d >= DUAL_MIN_DBZ
@@ -439,7 +442,7 @@ export class PPI {
     }
     // ΦDP is the radial integral of specific differential phase: 2 × KDP × path length.
     // Average KDP within each azimuth/range bin, then accumulate outwards; empty gates do not create phase jumps.
-    if (this.phase && this.profile.products.includes('PHIDP')) {
+    if (showPhase) {
       const gate = this.profile.gate, gates = Math.ceil(this.profile.range / gate), sectors = 360
       const sums = new Float64Array(sectors * gates), counts = new Uint32Array(sectors * gates)
       for (let i = 0; i < this.kdp.length; i++) if (Number.isFinite(this.kdp[i])) {
@@ -450,8 +453,9 @@ export class PPI {
       for (let a = 0; a < sectors; a++) { let total = 0; for (let g = 0; g < gates; g++) { const k = a * gates + g; if (counts[k]) total += 2 * sums[k] / counts[k] * gate / 1000; phase[k] = total } }
       for (let i = 0; i < this.phidp.length; i++) {
         const az = (Math.atan2(this.sinAz[i], this.cosAz[i]) + 2 * Math.PI) % (2 * Math.PI), a = Math.min(sectors - 1, Math.floor(az / (2 * Math.PI) * sectors)), g = Math.min(gates - 1, Math.floor(this.range[i] / gate))
-        // Draw ΦDP only on meteorological echoes, but integrate KDP through weaker gates too.
-        this.phidp[i] = this.dbz[i] >= DUAL_MIN_DBZ && Number.isFinite(this.kdp[i]) ? phase[a * gates + g] : NaN
+        // Zero local KDP stops phase accumulation. The phase already accumulated remains visible.
+        const accumulated = phase[a * gates + g]
+        this.phidp[i] = Number.isFinite(this.phidp[i]) && accumulated > 0 ? accumulated : NaN
       }
     }
   }
