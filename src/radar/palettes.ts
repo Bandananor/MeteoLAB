@@ -5,8 +5,8 @@ import { L } from '../i18n'
 // "SolidColor: value R G B" (one colour up to the next stop), Color4 / SolidColor4 with an alpha, "Product:", "Units:",
 // "Scale:" and "Offset:" (file value = value x Scale + Offset), comments after ";".
 
-/** What a palette colours: reflectivity (Z, CR, the section), radial velocity (V, SRV), ZDR, rho_hv, KDP, VIL, echo tops, MESH, rain rate. */
-export type PaletteKind = 'Z' | 'V' | 'ZDR' | 'RHO' | 'KDP' | 'VIL' | 'ET' | 'MESH' | 'R'
+/** Palette kinds for reflectivity, radial velocity, spectral width, polarimetry, DMRL-C shear/turbulence diagnostics and volume products. */
+export type PaletteKind = 'Z' | 'V' | 'W' | 'PHIDP' | 'SHEAR' | 'TURB' | 'NROT' | 'ZDR' | 'RHO' | 'KDP' | 'VIL' | 'ET' | 'MESH' | 'R'
 export type RGB = readonly [number, number, number]
 /** A stop: from `value` up, `color` (null: transparent); `solid` holds it to the next stop, otherwise it blends to `to` or to the next stop's colour. */
 export interface Stop { value: number; color: RGB | null; to?: RGB | null; solid?: boolean }
@@ -20,6 +20,11 @@ export interface Palette { id: string; name: string; kind: PaletteKind; stops: S
 export const KINDS: Record<PaletteKind, { label: string; units: string; palUnits: string; min: number; max: number; codes: string[]; clampBelow: boolean; digits: number }> = {
   Z: { label: L('Отражаемость (Z, CR)', 'Reflectivity (Z, CR)'), units: 'dBZ', palUnits: 'DBZ', min: -30, max: 90, codes: ['BR', 'CR', 'REF', 'DBZ', 'Z'], clampBelow: false, digits: 0 },
   V: { label: L('Скорость (V, SRV)', 'Velocity (V, SRV)'), units: L('м/с', 'm/s'), palUnits: 'MPS', min: -90, max: 90, codes: ['BV', 'SRV', 'VEL', 'V', 'SR'], clampBelow: true, digits: 0 },
+  W: { label: L('Ширина спектра (W)', 'Spectrum width (W)'), units: L('м/с', 'm/s'), palUnits: 'MPS', min: 0, max: 20, codes: ['SW', 'WIDTH', 'W'], clampBelow: false, digits: 1 },
+  PHIDP: { label: 'ΦDP', units: '°', palUnits: 'DEG', min: 0, max: 360, codes: ['PHIDP', 'PHI'], clampBelow: false, digits: 0 },
+  SHEAR: { label: L('Сдвиг ветра 0–1 км', '0–1 km wind shear'), units: L('м/с', 'm/s'), palUnits: 'MPS', min: 0, max: 40, codes: ['SHEAR'], clampBelow: false, digits: 1 },
+  TURB: { label: L('Турбулентность Kₘ', 'Turbulence Kₘ'), units: 'm²/s', palUnits: 'M2/S', min: 0, max: 500, codes: ['TURB', 'KM'], clampBelow: false, digits: 0 },
+  NROT: { label: 'NROT · Normalized Rotation', units: '', palUnits: 'NONE', min: -5, max: 5, codes: ['NROT', 'ROT'], clampBelow: false, digits: 2 },
   ZDR: { label: 'ZDR', units: L('дБ', 'dB'), palUnits: 'DB', min: -6, max: 10, codes: ['ZDR', 'DR'], clampBelow: false, digits: 1 },
   RHO: { label: 'ρhv (RHO, CC)', units: '', palUnits: 'NONE', min: 0, max: 1.1, codes: ['CC', 'RHO', 'RHOHV', 'PHV'], clampBelow: false, digits: 2 },
   KDP: { label: 'KDP', units: L('°/км', '°/km'), palUnits: 'DEG/KM', min: -4, max: 12, codes: ['KDP', 'KD'], clampBelow: false, digits: 1 },
@@ -49,6 +54,11 @@ export const BUILTIN: Palette[] = ([
   { id: 'rho-cvd', name: L('Для дальтоников (viridis)', 'Colour-blind friendly (viridis)'), kind: 'RHO', stops: viridis(.7, 1, '#ffffff') },
   { id: 'kdp-classic', name: L('Классическая', 'Classic'), kind: 'KDP', stops: smooth([[-1, '#555555'], [0, '#9b9b9b'], [.5, '#4ca7d8'], [1, '#2aa64a'], [2, '#f2e33a'], [3, '#f39b2a'], [4, '#e0302a'], [6, '#d22ad8']]) },
   { id: 'kdp-cvd', name: L('Для дальтоников (viridis)', 'Colour-blind friendly (viridis)'), kind: 'KDP', stops: viridis(-.5, 5) },
+  { id: 'w-spectrum', name: L('Ширина спектра', 'Spectrum width'), kind: 'W', stops: smooth([[0, '#253494'], [1, '#2c7fb8'], [2, '#41b6c4'], [4, '#a1dab4'], [6, '#ffffb2'], [9, '#fecc5c'], [13, '#fd8d3c'], [18, '#e31a1c']]) },
+  { id: 'phidp-classic', name: L('Дифференциальная фаза', 'Differential phase'), kind: 'PHIDP', stops: smooth([[0, '#253494'], [30, '#2c7fb8'], [60, '#41b6c4'], [100, '#a1dab4'], [150, '#ffffb2'], [210, '#fecc5c'], [280, '#fd8d3c'], [360, '#bd0026']]) },
+  { id: 'shear-classic', name: L('Сдвиг ветра', 'Wind shear'), kind: 'SHEAR', stops: smooth([[0, '#313695'], [5, '#74add1'], [10, '#abd9e9'], [15, '#ffffbf'], [20, '#fdae61'], [30, '#f46d43'], [40, '#a50026']]) },
+  { id: 'turb-classic', name: L('Турбулентность Kₘ', 'Turbulence Kₘ'), kind: 'TURB', stops: smooth([[0, '#313695'], [25, '#74add1'], [50, '#abd9e9'], [100, '#ffffbf'], [200, '#fdae61'], [350, '#f46d43'], [500, '#a50026']]) },
+  { id: 'nrot-classic', name: 'NROT · Rotation', kind: 'NROT', stops: smooth([[-5, '#2166ac'], [-2.5, '#67a9cf'], [-1, '#d1e5f0'], [-0.5, '#f7f7f7'], [0, '#f7f7f7'], [0.5, '#fddbc7'], [1, '#ef8a62'], [2.5, '#d6604d'], [5, '#b2182b']]) },
   { id: 'vil-classic', name: L('Классическая', 'Classic'), kind: 'VIL', stops: smooth([[5, '#3b6e96'], [10, '#2f9e5c'], [20, '#e3d63a'], [35, '#ef8c1f'], [50, '#d7301f'], [65, '#c51b8a'], [80, '#ffffff']]) },
   { id: 'vil-cvd', name: L('Для дальтоников (viridis)', 'Colour-blind friendly (viridis)'), kind: 'VIL', stops: viridis(1, 70, '#ffffff') },
   { id: 'et-classic', name: L('Классическая', 'Classic'), kind: 'ET', stops: smooth([[1, '#3b5878'], [3, '#3b6e96'], [6, '#2f9e5c'], [9, '#e3d63a'], [12, '#ef8c1f'], [15, '#d7301f'], [17, '#c51b8a'], [19, '#ffffff']]) },
@@ -169,10 +179,12 @@ interface Stored { user: Palette[]; chosen: Partial<Record<PaletteKind, string>>
 export class Palettes {
   private data: Stored = { user: [], chosen: {} }
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null
-  constructor(storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof localStorage === 'undefined' ? null : localStorage) {
+  private readonly storageKey: string
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof localStorage === 'undefined' ? null : localStorage, storageKey = STORE) {
     this.storage = storage
+    this.storageKey = storageKey
     try {
-      const d = JSON.parse(this.storage?.getItem(STORE) ?? 'null')
+      const d = JSON.parse(this.storage?.getItem(this.storageKey) ?? 'null')
       if (d && Array.isArray(d.user)) this.data = { user: d.user.filter(valid), chosen: d.chosen && typeof d.chosen === 'object' ? d.chosen : {} }
     } catch { /* a broken entry: start empty */ }
   }
@@ -198,7 +210,7 @@ export class Palettes {
     this.save()
   }
 
-  private save() { try { this.storage?.setItem(STORE, JSON.stringify(this.data)) } catch { /* storage full or blocked: keep in memory */ } }
+  private save() { try { this.storage?.setItem(this.storageKey, JSON.stringify(this.data)) } catch { /* storage full or blocked: keep in memory */ } }
 }
 
 const isRgb = (c: unknown) => Array.isArray(c) && c.length === 3 && c.every(x => typeof x === 'number' && x >= 0 && x <= 255)

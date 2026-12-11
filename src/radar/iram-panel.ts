@@ -6,6 +6,7 @@ import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_S
 import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
 import { download } from '../share'
 import { MONO } from '../theme'
+import { configureExtraProducts, EXTRA_HELP, EXTRA_PRODUCTS, extraValues, isExtraProduct } from './extra-products'
 import { RadarComparison } from './iram-compare'
 import { cssGradient, extent, KINDS, lookup, lutIndex, type Palette, type PaletteKind, Palettes, parsePal, type RGB, type Stop, ticks, toPal } from './iram-palettes'
 
@@ -76,6 +77,7 @@ const MDA_EVERY = 2000
 const wrap = (d: number, size: number) => d - size * Math.round(d / size)
 
 const PRODUCTS: Record<Product, { label: string; title: string; kind: PaletteKind }> = {
+  ...EXTRA_PRODUCTS,
   Z: { label: L('Z — отражаемость', 'Z — reflectivity'), title: L('Z · ОТРАЖАЕМОСТЬ', 'Z · REFLECTIVITY'), kind: 'Z' },
   V: { label: L('V — радиальная скорость', 'V — radial velocity'), title: L('V · СКОРОСТЬ', 'V · VELOCITY'), kind: 'V' },
   SRV: { label: L('SRV — относительно грозы', 'SRV — storm-relative'), title: L('SRV · СКОРОСТЬ ОТНОСИТЕЛЬНО ГРОЗЫ', 'SRV · STORM-RELATIVE VELOCITY'), kind: 'V' },
@@ -83,11 +85,6 @@ const PRODUCTS: Record<Product, { label: string; title: string; kind: PaletteKin
   ZDR: { label: L('ZDR — дифференциальная отражаемость', 'ZDR — differential reflectivity'), title: L('ZDR · ДИФФ. ОТРАЖАЕМОСТЬ', 'ZDR · DIFF. REFLECTIVITY'), kind: 'ZDR' },
   RHO: { label: L('ρhv (RHO, CC) — коэффициент корреляции', 'ρhv (RHO, CC) — correlation coefficient'), title: L('ρhv · КОРРЕЛЯЦИЯ', 'ρhv · CORRELATION'), kind: 'RHO' },
   KDP: { label: L('KDP — удельная дифференциальная фаза', 'KDP — specific differential phase'), title: L('KDP · УДЕЛЬНАЯ ДИФФ. ФАЗА', 'KDP · SPECIFIC DIFF. PHASE'), kind: 'KDP' },
-  PHIDP: { label: L('ΦDP — дифференциальная фаза', 'ΦDP — differential phase'), title: L('ΦDP · ДИФФЕРЕНЦИАЛЬНАЯ ФАЗА', 'ΦDP · DIFFERENTIAL PHASE'), kind: 'PHIDP' },
-  W: { label: L('W — ширина доплеровского спектра', 'W — Doppler spectrum width'), title: L('W · ШИРИНА СПЕКТРА', 'W · SPECTRUM WIDTH'), kind: 'W' },
-  SHEAR: { label: L('Сдвиг ветра 0–1 км (ДМРЛ-С)', '0–1 km wind shear (DMRL-C)'), title: L('СДВИГ ВЕТРА 0–1 КМ', '0–1 KM WIND SHEAR'), kind: 'SHEAR' },
-  TURB: { label: L('Турбулентность Kₘ (ДМРЛ-С)', 'Turbulence Kₘ (DMRL-C)'), title: L('ТУРБУЛЕНТНОСТЬ · Kₘ', 'TURBULENCE · Kₘ'), kind: 'TURB' },
-  NROT: { label: 'NROT — Normalized Rotation (WSR-88D)', title: 'NROT · NORMALIZED ROTATION', kind: 'NROT' },
   VIL: { label: L('VIL — водозапас столба', 'VIL — vertically integrated liquid'), title: L('VIL · ВОДОЗАПАС СТОЛБА', 'VIL · VERTICALLY INTEGRATED LIQUID'), kind: 'VIL' },
   ET: { label: L('ET — высота эха', 'ET — echo tops'), title: L('ET · ВЫСОТА ЭХА', 'ET · ECHO TOPS'), kind: 'ET' },
   ZDC: { label: L('ZDC — колонна ZDR над 0 °C', 'ZDC — ZDR column above 0 °C'), title: L('ZDC · КОЛОННА ZDR', 'ZDC · ZDR COLUMN'), kind: 'ET' },
@@ -105,12 +102,8 @@ const XS_FIELDS: Record<XsField, { name: string; short: string; reading: string;
 type Cut = ReturnType<PPI['crossSection']> & { gates: number; rows: number; length: number }
 const DUAL_NOTE = L(`Порог эха — ${DUAL_MIN_DBZ} dBZ. Оценка по распределению размеров частиц. При одномоментной микрофизике (по умолчанию) размер следует только из массы, и сортировка капель по размеру — дуга ZDR у переднего края суперячейки — почти не видна; с двухмоментной NSSL (настройка «Моменты микрофизики») капли сортируются, и ZDR, KDP считаются по их собственному распределению.`, `Echo threshold — ${DUAL_MIN_DBZ} dBZ. An estimate from the particles’ size distributions. With one-moment microphysics (the default) the size follows from the mass alone, and the size sorting of drops — the ZDR arc at the supercell’s forward edge — is hardly visible; with two-moment NSSL (the “Microphysics moments” setting) the drops sort, and ZDR and KDP come from their own distribution.`)
 const HELP: Record<Product, string> = {
+  ...EXTRA_HELP,
   Z: L('Луч идёт под углом к горизонту и с дальностью поднимается выше: низкий наклон видит осадки у земли, высокий — ядро грозы и наковальню. Щелчок по экрану переносит радар.', 'The beam leaves at an angle to the horizon and rises with range: a low tilt sees the precipitation near the ground, a high one the storm’s core and the anvil. A click on the screen moves the radar.'),
-  W: L('Ширина доплеровского спектра — оценка разброса радиальной скорости в разрешаемом объёме луча. В модели учитывается разрешённый сдвиг скорости в пределах строба и ширины луча; шум приёмника и неразрешённая турбулентность реального сигнала не реконструируются.', 'Doppler spectrum width — an estimate of radial-velocity dispersion within the resolved radar pulse volume. The model accounts for resolved velocity shear across the range gate and beam footprint; receiver noise and unresolved turbulence in a real signal are not reconstructed.'),
-  PHIDP: L('Дифференциальная фаза ΦDP, градусы: интеграл удельной дифференциальной фазы вдоль луча, рассчитанный как 2 × KDP × дальность. Это модельная оценка без фазового шума, развёртки и коррекции систематического смещения.', 'Differential phase ΦDP, degrees: the radial integral of specific differential phase, calculated as 2 × KDP × path length. This is a model estimate without phase noise, unfolding or system-bias correction.'),
-  SHEAR: L('Модуль векторного сдвига ветра между 0 и 1 км над каждой точкой: √((u1−u0)²+(v1−v0)²), м/с. Это низкоуровневый bulk shear модели, а не измерение доплеровского градиента.', 'Magnitude of the vector wind difference between 0 and 1 km above each point: √((u1−u0)²+(v1−v0)²), m/s. This is the model’s low-level bulk shear, not a measured Doppler velocity gradient.'),
-  NROT: L('Модельная оценка азимутального сдвига скорости. Ветер в соседних точках проецируется вдоль центрального луча, чтобы однородный ветер не создавал ложную пару у радара. Значения |NROT| около 1 и выше указывают на сильный сдвиг. Его могут создавать и вращение, и деформация потока. Нормировка зависит от дальности.', 'Model estimate of azimuthal velocity shear. Winds at neighbouring points are projected along the central beam to remove the false near-radar couplet from uniform flow. |NROT| around 1 or higher indicates strong shear. Rotation and flow deformation can both contribute. Normalization depends on range.'),
-  TURB: L('Коэффициент вихревой вязкости Kₘ по схеме Smagorinsky–Lilly модели, м²/с, на высоте текущего луча. Это параметр подрешёточного перемешивания, а не прямое измерение турбулентной кинетической энергии.', 'Smagorinsky–Lilly eddy viscosity Kₘ from the model, m²/s, sampled at the current beam height. This is a subgrid mixing parameter, not a direct measurement of turbulent kinetic energy.'),
   V: L('Скорость вдоль луча: отрицательная (холодные цвета — зелёные, синие) — к радару, положительная (тёплые) — от радара. Видна только там, где есть эхо. Движение самой грозы часто маскирует вращение — для мезоциклона смотрите SRV. С «Складыванием скоростей» — как на настоящем радаре: быстрее предела (±28 м/с у S-диапазона, ±13 у C) цвет перескакивает в противоположный (ярко-красное прямо посреди ярко-зелёного без серой полосы нуля между ними), под курсором — и скорость без складывания.', 'The velocity along the beam: negative (cool colours — green, blue) towards the radar, positive (warm) away from it. Seen only where there is an echo. The storm’s own motion often masks the rotation — for a mesocyclone look at SRV. With «Velocity folding» — as on a real radar: beyond the limit (±28 m/s in S-band, ±13 in C) the colour jumps to the opposite one (bright red right amid bright green, with no grey zero band between them); under the cursor also the unfolded speed.'),
   SRV: '',
   R: L('Интенсивность осадков, мм/ч, как её даёт ДМРЛ-С: по отражаемости нижнего слоя Z1 (0,6–1 км) через соотношение Маршалла–Пальмера Z = 200 R^1,6 (ГИМЕТ-2010). Это оценка по одной отражаемости: град и мокрая крупа в ядре завышают её (от 55 dBZ — больше 100 мм/ч), снег соотношение для дождя занижает; поляриметрическое уточнение (ZDR, KDP), которое есть у настоящего ДМРЛ-С, здесь не сделано. Вдали от радара луч проходит выше 1 км — там продукт пуст. По РД 52.04.320-91: до 3 мм/ч — слабые осадки, 3–25 — умеренные, 25–140 — сильные, больше 140 — очень сильные.', 'The rain rate, mm/h, as the DMRL-C gives it: from the echo of the lowest layer Z1 (0.6–1 km) by the Marshall–Palmer relation Z = 200 R^1.6 (ГИМЕТ-2010). An estimate from the reflectivity alone: hail and wet graupel in a core raise it (from 55 dBZ above 100 mm/h), the rain relation underestimates snow; the polarimetric correction (ZDR, KDP) of the real DMRL-C is not made here. Far from the radar the beam passes above 1 km — the product is empty there. By RD 52.04.320-91: up to 3 mm/h light, 3–25 moderate, 25–140 heavy, above 140 very heavy.'),
@@ -513,7 +506,7 @@ export class RadarPanel {
     if (!force && (time === this.lastTime || now - (VOLUME.includes(this.product) ? this.lastComposite : this.lastDraw) < every)) return
     this.lastTime = time; this.lastDraw = now
     ppi.stormMotion = this.product === 'SRV' ? this.motion : null
-    ppi.spectrum = this.product === 'W'; ppi.phase = this.product === 'PHIDP'; ppi.windShearMap = this.product === 'SHEAR'; ppi.turbulenceMap = this.product === 'TURB'; ppi.normalizedRotation = this.product === 'NROT'
+    configureExtraProducts(ppi, this.product)
     ppi.dual = RadarPanel.dual(this.kind()) || this.product === 'ZDC' || (this.xs.on && RadarPanel.dual(this.xsKind()))
     if (VOLUME.includes(this.product)) { ppi.composite(); this.lastComposite = now; if (this.product === 'MAP') this.levels = ppi.phenomena(Math.hypot(...this.motion), this.detections.flatMap(d => d.hook ? [d.hook] : []), this.criteria); if (this.product === 'ZDC') ppi.zdrColumn() } else ppi.sample()
     this.cutSection()
@@ -716,7 +709,8 @@ export class RadarPanel {
     const ppi = this.ppi
     if (!ppi) return null
     if (this.product === 'V' && this.folding) return this.folded(ppi.velocity, 'map')
-    return { Z: ppi.dbz, V: ppi.velocity, W: ppi.spectrumWidth, SHEAR: ppi.windShear, TURB: ppi.turbulence, NROT: ppi.nrot, PHIDP: ppi.phidp, SRV: ppi.velocity, CR: ppi.compositeDbz, ZDR: ppi.zdr, RHO: ppi.rho, KDP: ppi.kdp, VIL: ppi.vil, ET: ppi.echoTop, MESH: ppi.mesh, VGO: ppi.vgo, MAP: ppi.compositeDbz, ZDC: ppi.zdrColumnDepth, R: ppi.rainRate }[this.product]
+    if (isExtraProduct(this.product)) return extraValues(ppi, this.product)
+    return { Z: ppi.dbz, V: ppi.velocity, SRV: ppi.velocity, CR: ppi.compositeDbz, ZDR: ppi.zdr, RHO: ppi.rho, KDP: ppi.kdp, VIL: ppi.vil, ET: ppi.echoTop, MESH: ppi.mesh, VGO: ppi.vgo, MAP: ppi.compositeDbz, ZDC: ppi.zdrColumnDepth, R: ppi.rainRate }[this.product]
   }
 
   /** The values of the section's field. */

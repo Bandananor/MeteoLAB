@@ -1,5 +1,8 @@
 import { MapViewport } from '../map-viewport'
 import { L } from '../i18n'
+import { PPI as ExtendedPPI } from '../core/iram-ppi'
+import { RADARS as EXTENDED_RADARS } from '../core/iram-radars'
+import { configureExtraProducts, EXTRA_HELP, EXTRA_PRODUCTS, extraValues, isExtraProduct, type ExtraProduct } from './extra-products'
 import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_STRENGTH, type MesoStrength, MesocycloneDetector, fold, PHENOMENA, type PhenomenaLevels, PPI, RADARS, type RadarId, type RadarProduct, type VadWind, ECHO_KINDS, EchoTracker, ORG, STRATIFORM_KINDS, type TrackedEcho, TDA_LOW_DV, TDA_MAX_DV } from '../core'
 import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
 import { download } from '../share'
@@ -7,7 +10,7 @@ import { MONO } from '../theme'
 import { RadarComparison } from './compare'
 import { cssGradient, extent, KINDS, lookup, lutIndex, type Palette, type PaletteKind, Palettes, parsePal, type RGB, type Stop, ticks, toPal } from './palettes'
 
-type Product = RadarProduct
+type Product = RadarProduct | ExtraProduct
 /** Products of the whole volume scan (PPI.composite), not of one tilt. */
 const VOLUME: readonly Product[] = ['CR', 'VIL', 'ET', 'MESH', 'VGO', 'MAP', 'ZDC', 'R']
 /** The phenomena map's colours by code (RGBA). */
@@ -36,6 +39,7 @@ const MDA_EVERY = 2000
 const wrap = (d: number, size: number) => d - size * Math.round(d / size)
 
 const PRODUCTS: Record<Product, { label: string; title: string; kind: PaletteKind }> = {
+  ...EXTRA_PRODUCTS,
   Z: { label: L('Z — отражаемость', 'Z — reflectivity'), title: L('Z · ОТРАЖАЕМОСТЬ', 'Z · REFLECTIVITY'), kind: 'Z' },
   V: { label: L('V — радиальная скорость', 'V — radial velocity'), title: L('V · СКОРОСТЬ', 'V · VELOCITY'), kind: 'V' },
   SRV: { label: L('SRV — относительно грозы', 'SRV — storm-relative'), title: L('SRV · СКОРОСТЬ ОТНОСИТЕЛЬНО ГРОЗЫ', 'SRV · STORM-RELATIVE VELOCITY'), kind: 'V' },
@@ -60,6 +64,7 @@ const XS_FIELDS: Record<XsField, { name: string; short: string; reading: string;
 type Cut = ReturnType<PPI['crossSection']> & { gates: number; rows: number; length: number }
 const DUAL_NOTE = L(`Порог эха — ${DUAL_MIN_DBZ} dBZ. Оценка по распределению размеров частиц. При одномоментной микрофизике (по умолчанию) размер следует только из массы, и сортировка капель по размеру — дуга ZDR у переднего края суперячейки — почти не видна; с двухмоментной NSSL (настройка «Моменты микрофизики») капли сортируются, и ZDR, KDP считаются по их собственному распределению.`, `Echo threshold — ${DUAL_MIN_DBZ} dBZ. An estimate from the particles’ size distributions. With one-moment microphysics (the default) the size follows from the mass alone, and the size sorting of drops — the ZDR arc at the supercell’s forward edge — is hardly visible; with two-moment NSSL (the “Microphysics moments” setting) the drops sort, and ZDR and KDP come from their own distribution.`)
 const HELP: Record<Product, string> = {
+  ...EXTRA_HELP,
   Z: L('Луч идёт под углом к горизонту и с дальностью поднимается выше: низкий наклон видит осадки у земли, высокий — ядро грозы и наковальню. Щелчок по экрану переносит радар.', 'The beam leaves at an angle to the horizon and rises with range: a low tilt sees the precipitation near the ground, a high one the storm’s core and the anvil. A click on the screen moves the radar.'),
   V: L('Скорость вдоль луча: отрицательная (холодные цвета — зелёные, синие) — к радару, положительная (тёплые) — от радара. Видна только там, где есть эхо. Движение самой грозы часто маскирует вращение — для мезоциклона смотрите SRV. С «Складыванием скоростей» — как на настоящем радаре: быстрее предела (±28 м/с у S-диапазона, ±13 у C) цвет перескакивает в противоположный (ярко-красное прямо посреди ярко-зелёного без серой полосы нуля между ними), под курсором — и скорость без складывания.', 'The velocity along the beam: negative (cool colours — green, blue) towards the radar, positive (warm) away from it. Seen only where there is an echo. The storm’s own motion often masks the rotation — for a mesocyclone look at SRV. With «Velocity folding» — as on a real radar: beyond the limit (±28 m/s in S-band, ±13 in C) the colour jumps to the opposite one (bright red right amid bright green, with no grey zero band between them); under the cursor also the unfolded speed.'),
   SRV: '',
@@ -123,6 +128,7 @@ export class RadarPanel {
   private readonly viewport = new MapViewport()
   readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly raster: HTMLCanvasElement; private readonly rasterCtx: CanvasRenderingContext2D
+  private extendedPpi: ExtendedPPI | null = null
   private ppi: PPI | null = null; private image: ImageData | null = null
   private lastTime = -1; private lastDraw = 0; private lastComposite = 0; private hover: Point | null = null
   private product: Product = 'Z'
@@ -323,8 +329,11 @@ export class RadarPanel {
     ] as [string, string][]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')
     $('#radarVerified').textContent = `${L('Откуда числа', 'Sources')}: ${p.verified}`
     // Only the products this radar's system gives; one it lacks falls back to reflectivity.
-    this.root.querySelectorAll<HTMLButtonElement>('[data-product]').forEach(b => { b.hidden = !p.products.includes(b.dataset.product as Product) })
-    if (!p.products.includes(this.product)) this.setProduct('Z')
+    const supports = (product: Product) => isExtraProduct(product)
+      ? EXTENDED_RADARS[this.radar].products.includes(product)
+      : p.products.includes(product)
+    this.root.querySelectorAll<HTMLButtonElement>('[data-product]').forEach(b => { b.hidden = !supports(b.dataset.product as Product) })
+    if (!supports(this.product)) this.setProduct('Z')
     const fold = this.root.querySelector<HTMLButtonElement>('[data-seg="fold"] button[data-value="1"]')
     if (fold) fold.textContent = `±${p.nyquist}`
   }
@@ -336,6 +345,7 @@ export class RadarPanel {
   attach(model: AtmosphereModel, stormMotion: readonly [number, number]) {
     this.motion = stormMotion
     const { width, depth } = model.grid, old = this.ppi
+    this.extendedPpi = null
     this.ppi = new PPI(model, Math.round(width / PIXEL), Math.round(depth / PIXEL))
     if (old) { this.ppi.site = old.site; this.ppi.tilt = old.tilt }
     this.ppi.setProfile(RADARS[this.radar]); this.ppi.attenuate = this.attenuate; this.ppi.mie = this.mie; this.ppi.clutter = this.clutter; this.ppi.filtered = this.filtered
@@ -368,12 +378,32 @@ export class RadarPanel {
     ppi.stormMotion = this.product === 'SRV' ? this.motion : null
     ppi.dual = RadarPanel.dual(this.kind()) || this.product === 'ZDC' || (this.xs.on && RadarPanel.dual(this.xsKind()))
     if (VOLUME.includes(this.product)) { ppi.composite(); this.lastComposite = now; if (this.product === 'MAP') this.levels = ppi.phenomena(Math.hypot(...this.motion), this.detections.flatMap(d => d.hook ? [d.hook] : []), this.criteria); if (this.product === 'ZDC') ppi.zdrColumn() } else ppi.sample()
+    if (isExtraProduct(this.product)) this.refreshExtraProduct(ppi, this.product)
     this.cutSection()
     // New model time (or a new radar site): rescan, at most every MDA_EVERY ms. The detection's prepare() leaves the
     // dual-polarisation nodes as they are (it needs only Z and V).
     if (this.scanTime < 0 || (time !== this.scanTime && now - this.lastScan >= MDA_EVERY)) { ppi.dual = false; this.detections = this.detector.scan(ppi, time, this.motion); this.vad = ppi.vad(); this.echoes = this.echoTracker.update(ppi.model); this.lastScan = now; this.scanTime = time; this.listMda(); this.listVad(); this.listOrg() }
     this.paint(); this.draw()
     const s = Math.floor(time); this.root.querySelector<HTMLElement>('#radarTime')!.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+  }
+
+  private refreshExtraProduct(base: PPI, product: ExtraProduct) {
+    const ppi = this.extendedPpi ??= new ExtendedPPI(base.model, base.w, base.h)
+    const profile = EXTENDED_RADARS[this.radar]
+    if (ppi.profile !== profile || ppi.site !== base.site || ppi.bins !== base.bins) {
+      ppi.setProfile(profile)
+      ppi.site = base.site
+      ppi.bins = base.bins
+      ppi.layout()
+    }
+    ppi.tilt = base.tilt
+    ppi.attenuate = base.attenuate
+    ppi.mie = base.mie
+    ppi.clutter = base.clutter
+    ppi.filtered = base.filtered
+    ppi.dual = product === 'PHIDP'
+    configureExtraProducts(ppi, product)
+    ppi.sample()
   }
 
   /** The section along the line from the nodes the last scan prepared, and its raster; none without a line. */
@@ -460,7 +490,7 @@ export class RadarPanel {
   private setProduct(product: Product) {
     this.product = product
     // The section shows the same kind of product as the map unless chosen otherwise (the composite: reflectivity).
-    this.xs.field = VOLUME.includes(product) ? 'Z' : product as XsField
+    this.xs.field = VOLUME.includes(product) || isExtraProduct(product) ? 'Z' : product as XsField
     press(this.root.querySelectorAll<HTMLButtonElement>('[data-product]'), b => b.dataset.product === product)
     this.root.querySelector<HTMLElement>('#radarProduct')!.textContent = PRODUCTS[product].title
     this.root.querySelector<HTMLElement>('#radarProductLabel')!.textContent = PRODUCTS[product].label
@@ -530,6 +560,7 @@ export class RadarPanel {
   private values(): Float32Array | null {
     const ppi = this.ppi
     if (!ppi) return null
+    if (isExtraProduct(this.product)) return this.extendedPpi ? extraValues(this.extendedPpi, this.product) : null
     if (this.product === 'V' && this.folding) return this.folded(ppi.velocity, 'map')
     return { Z: ppi.dbz, V: ppi.velocity, SRV: ppi.velocity, CR: ppi.compositeDbz, ZDR: ppi.zdr, RHO: ppi.rho, KDP: ppi.kdp, VIL: ppi.vil, ET: ppi.echoTop, MESH: ppi.mesh, VGO: ppi.vgo, MAP: ppi.compositeDbz, ZDC: ppi.zdrColumnDepth, R: ppi.rainRate }[this.product]
   }
@@ -627,6 +658,10 @@ export class RadarPanel {
     if (kind === 'V') return `${v > 0 ? '+' : ''}${v.toFixed(1)} ${L('м/с', 'm/s')}${inbound && ` ${v > 0 ? L('(от радара)', '(outbound)') : L('(к радару)', '(inbound)')}`}`
     if (kind === 'ZDR') return `${v > 0 ? '+' : ''}${v.toFixed(2)} ${L('дБ', 'dB')}`
     if (kind === 'RHO') return v.toFixed(3)
+    if (isExtraProduct(kind)) {
+      const { digits, units } = KINDS[kind]
+      return [v.toFixed(digits), units].filter(Boolean).join(' ')
+    }
     if (kind === 'VIL') return v < 1 ? NO_ECHO : `${v.toFixed(0)} ${L('кг/м²', 'kg/m²')}`
     if (this.product === 'ZDC') return v <= 0 ? L('нет колонны', 'no column') : `${v.toFixed(1)} ${L('км над 0 °C', 'km above 0 °C')}`
     if (kind === 'ET') return v <= 0 ? NO_ECHO : `${v.toFixed(1)} ${L('км', 'km')}`
@@ -984,7 +1019,9 @@ export class RadarPanel {
     if (!this.hover || !values) { out.innerHTML = readings([[L('курсор', 'cursor'), L('вне экрана', 'off the screen')]]); return }
     const { width, depth } = ppi.model.grid
     const b = ppi.beamAt(this.hover.x, this.hover.y), px = Math.min(ppi.w - 1, Math.floor(this.hover.x / width * ppi.w)), py = Math.min(ppi.h - 1, Math.floor((depth - this.hover.y) / depth * ppi.h)), i = px + py * ppi.w
-    const kind = this.kind(), name = { Z: L('Отражаемость', 'Reflectivity'), V: L('Скорость', 'Velocity'), ZDR: 'ZDR', RHO: 'ρhv', KDP: 'KDP', VIL: 'VIL', ET: L('Высота эха', 'Echo top'), MESH: 'MESH', R: L('Интенсивность', 'Rain rate') }[kind], volume = VOLUME.includes(this.product)
+    const kind = this.kind(), volume = VOLUME.includes(this.product)
+    const name = isExtraProduct(kind) ? KINDS[kind].label
+      : { Z: L('Отражаемость', 'Reflectivity'), V: L('Скорость', 'Velocity'), ZDR: 'ZDR', RHO: 'ρhv', KDP: 'KDP', VIL: 'VIL', ET: L('Высота эха', 'Echo top'), MESH: 'MESH', R: L('Интенсивность', 'Rain rate') }[kind]
     out.innerHTML = readings([[L('Азимут', 'Azimuth'), this.azimuthText(b.azimuth)], [L('Дальность', 'Range'), `${(b.range / 1000).toFixed(1)} ${L('км', 'km')}`], ...(volume ? [] : [[L('Высота луча', 'Beam height'), `${(b.height / 1000).toFixed(2)} ${L('км', 'km')}`] as [string, string]]),
       ...(kind === 'Z' ? [] : [[volume ? L('Сильнейшее эхо', 'Strongest echo') : L('Отражаемость', 'Reflectivity'), (volume ? ppi.compositeDbz : ppi.dbz)[i] < 5 ? NO_ECHO : `${(volume ? ppi.compositeDbz : ppi.dbz)[i].toFixed(0)} dBZ`] as [string, string]]),
       // VIL density (VIL over the echo top): from ~3.5 g/m³ large hail is likely (Amburn & Wolf 1997).
