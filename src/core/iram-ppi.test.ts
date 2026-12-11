@@ -29,6 +29,35 @@ describe('IRAM radar PPI', () => {
     expect(RADARS.dmrl.products).not.toContain('NROT')
   })
 
+  it('shows no near-radar NROT couplet in uniform wind despite visible echo', () => {
+    const model = new AtmosphereModel({ ...QUIET }, createGrid({ nx: 40, ny: 30, nz: 24, width: 24_000, depth: 18_000, height: 15_000, bottomSpacing: 100 }))
+    const [frameU, frameV] = model.frame
+    model.u.fill(-frameU); model.v.fill(20 - frameV); model.w.fill(0)
+    const ppi = new PPI(model, 192, 144)
+    ppi.setProfile(RADARS.wsr88d); ppi.tilt = .5; ppi.normalizedRotation = true; ppi.layout()
+
+    // Ground clutter alone provides echo in clear air. Rain then makes the uniform wind visible.
+    ppi.clutter = true
+    ppi.sample()
+    const nearRadar = (value: number, i: number) => {
+      if (!Number.isFinite(value)) return false
+      const point = ppi.ground(i % ppi.w, Math.floor(i / ppi.w))
+      return Math.hypot(point.x - ppi.site.x, point.y - ppi.site.y) < 3000
+    }
+    const clearAir = ppi.nrot.filter(nearRadar)
+    expect(clearAir.length).toBeGreaterThan(100)
+    expect(clearAir.every(v => Math.abs(v) < 1e-4)).toBe(true)
+
+    ppi.clutter = false
+    model.rain.fill(2e-3)
+    ppi.sample()
+    const inRain = ppi.nrot.filter(nearRadar)
+    expect(inRain.length).toBeGreaterThan(clearAir.length)
+    expect(ppi.velocity.some(v => v > 10)).toBe(true)
+    expect(ppi.velocity.some(v => v < -10)).toBe(true)
+    expect(inRain.every(v => Math.abs(v) < 1e-4)).toBe(true)
+  })
+
   it('retrieves a uniform wind by VAD, and none without echo', () => {
     const model = new AtmosphereModel({ ...QUIET }, createGrid({ nx: 48, ny: 48, nz: 20, width: 57_600, depth: 57_600, height: 15_000, bottomSpacing: 100 }))
     const ppi = new PPI(model, 96, 96)

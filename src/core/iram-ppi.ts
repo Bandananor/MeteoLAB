@@ -388,18 +388,16 @@ export class PPI {
         const vw = pw > 0 ? ((m.sample(m.u, x, y, z) + cu) * this.sinAz[i] + (m.sample(m.v, x, y, z) + cv) * this.cosAz[i]) * ce + (m.sample(m.w, x, y, z) - m.sample(this.nodeFall, x, y, z)) * se : 0
         this.velocity[i] = (1 - share) * vw
         if (this.normalizedRotation && this.profile.products.includes('NROT')) {
-          // NROT-like model diagnostic: azimuthal gradient of dealiased synthetic radial velocity,
-          // normalized by a range-dependent reference curve. The operational GR2/NWS NROT uses
-          // a fitted 5x5/3x3 dealias-velocity filter and a site-configured normalization curve;
-          // this model implementation is explicitly an approximation, not the operational algorithm.
+          // Project both azimuthal neighbours onto the central beam. A changing beam direction
+          // would create a radial velocity gradient even in a spatially uniform wind.
           const r = Math.max(this.range[i], 1000), ds = Math.max(m.grid.dx, m.grid.dy, r * this.profile.beam * Math.PI / 180)
-          const da = ds / r, az = Math.atan2(this.sinAz[i], this.cosAz[i])
-          const radialAt = (offset: number) => {
-            const a = az + offset, tx = Math.cos(az), ty = -Math.sin(az)
-            const xx = x + tx * ds * (offset / da) / m.grid.dx, yy = y + ty * ds * (offset / da) / m.grid.dy
-            return (m.sample(m.u, xx, yy, z) + cu) * Math.sin(a) * ce + (m.sample(m.v, xx, yy, z) + cv) * Math.cos(a) * ce + (m.sample(m.w, xx, yy, z) - m.sample(this.nodeFall, xx, yy, z)) * se
+          const sin = this.sinAz[i], cos = this.cosAz[i]
+          const dx = cos * ds / m.grid.dx, dy = -sin * ds / m.grid.dy
+          const radialAt = (side: number) => {
+            const xx = x + side * dx, yy = y + side * dy
+            return m.sample(m.u, xx, yy, z) * sin * ce + m.sample(m.v, xx, yy, z) * cos * ce + (m.sample(m.w, xx, yy, z) - m.sample(this.nodeFall, xx, yy, z)) * se
           }
-          const gradient = (radialAt(da) - radialAt(-da)) / (2 * ds)
+          const gradient = (radialAt(1) - radialAt(-1)) / (2 * ds)
           const reference = r < 30_000 ? .0018 : r < 60_000 ? .0014 : r < 120_000 ? .0010 : r < 200_000 ? .0007 : .0005
           this.nrot[i] = Math.max(-5, Math.min(5, gradient / reference))
         } else this.nrot[i] = NaN
