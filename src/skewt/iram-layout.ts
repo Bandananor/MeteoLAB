@@ -27,7 +27,7 @@ export function installSkewLayout(root: HTMLElement, onChange: () => void) {
   workbench.innerHTML = `<div class="skew-workbench__diagnostics">
     ${section(L('THETA-E', 'THETA-E'), `<canvas id="skewThetaE" class="skew-thetae" role="img" aria-label="${L('Эквивалентная потенциальная температура по давлению', 'Equivalent potential temperature by pressure')}"></canvas>`)}
     ${section(L('SIG-TOR · EFFECTIVE LAYER STP', 'SIG-TOR · EFFECTIVE LAYER STP'), `<canvas id="skewStpStats" class="skew-diagnostic" role="img" aria-label="${L('Распределение эффективного STP по категориям EF', 'Effective-layer STP distribution by EF category')}"></canvas><p class="t-caption" id="skewStpCaption"></p>`)}
-    ${section(L('PSBL HAZARD TYPE', 'PSBL HAZARD TYPE'), '<div class="skew-hazard" id="skewHazard">—</div><dl class="kv skew-hazard__indices" id="skewStormIndices"></dl><p class="t-caption">SHARPpy-style sounding guidance · не прогноз события</p>')}
+    ${section(L('ОЦЕНКА УГРОЗ ПО ЗОНДИРОВАНИЮ', 'SOUNDING HAZARD GUIDANCE'), `<div class="skew-hazard" id="skewHazard">—</div><dl class="kv skew-hazard__indices" id="skewStormIndices"></dl><p class="t-caption">${L('Оценка среды по критериям MeteoLAB на основе SHARPpy. NONE означает, что пороги этой панели не достигнуты.', 'MeteoLAB sounding guidance based on SHARPpy. NONE means that this panel’s thresholds were not met.')}</p>`)}
     ${section(L('STREAMWISENESS', 'STREAMWISENESS'), `<canvas id="skewStreamwise" class="skew-diagnostic" role="img" aria-label="${L('Доля потоковой горизонтальной завихрённости по высоте', 'Streamwise horizontal vorticity fraction by height')}"></canvas>`)}
   </div>`
   body.prepend(workbench)

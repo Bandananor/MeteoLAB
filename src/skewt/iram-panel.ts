@@ -6,6 +6,7 @@ import type { SimConfig, SoundingLevel } from '../core'
 import { editTemperature, prepareEditedSounding, sampleInitialSounding, temperatureHandles } from './editor'
 import { paintHodograph, soundingWind } from './hodograph'
 import { installSkewLayout } from './iram-layout'
+import { iramHazardFromSounding, type IramHazard } from './iram-hazard'
 import { skewPrintContent } from './print'
 import { paintThetaE, THETA_E_MIN_PRESSURE } from './thetae'
 import { thetaE } from '../core/sounding'
@@ -64,6 +65,7 @@ export class SkewTPanel {
   private model: AtmosphereModel | null = null
   private env: SkewLevel[] = []; private start: SkewLevel[] = []; private live: LiveInfo = { time: 0, quiet: 1, all: false }; private parcels: Partial<Record<ParcelKind, ParcelPath>> = {}; private summary: SkewIndices | null = null; private dcape = 0
   private storm: StormIndices | null = null
+  private hazard: IramHazard = 'NONE'
   private wind: ReturnType<typeof soundingWind> = []
   private drawnWind: ReturnType<typeof soundingWind> | null = null
   private thetaProfile: { p: number; t: number }[] = []
@@ -200,6 +202,7 @@ export class SkewTPanel {
     const indices = parcelIndices(env, height)
     this.dcape = indices.dcape
     this.storm = stormIndices(env, indices)
+    this.hazard = iramHazardFromSounding(env, height, indices, this.storm)
     this.wind = soundingWind(env, height)
     this.thetaProfile = this.env.filter(l => l.p >= THETA_E_MIN_PRESSURE)
       .map(l => ({ p: l.p, t: thetaE(l.t, env.qEnv(l.z * 1000), l.p * 100) }))
@@ -636,12 +639,10 @@ export class SkewTPanel {
       }
       ctx.fillStyle = '#aeb8c2'; ctx.textAlign = 'left'; ctx.fillText('AGL km', 3, 10)
     })
-    const s = this.storm!, p = this.parcels.ml
-    const stp = s.stpEffective, lcl = (p?.lcl ?? 99) * 1000
-    const hazard = !s.effective || s.effective.base > 0 ? 'NONE' : stp >= 3 && s.srh01 >= 200 && lcl <= 1000 ? 'PDS TOR' : stp >= 1 ? 'TOR' : stp >= .5 ? 'MRGL TOR' : s.scp >= 1 && s.shear06 >= 20 ? 'SVR' : s.scp >= .5 ? 'MRGL SVR' : 'NONE'
+    const stp = this.storm.stpEffective, hazard = this.hazard
     const box = this.root.querySelector<HTMLElement>('#skewHazard')!
     box.textContent = hazard
-    box.style.color = hazard === 'PDS TOR' ? '#d38cff' : hazard.includes('TOR') ? '#ff7777' : hazard.includes('SVR') ? '#f2d45c' : '#f2d45c'
+    box.style.color = hazard === 'PDS TOR' ? '#d38cff' : hazard.includes('TOR') ? '#ff7777' : '#f2d45c'
     const caption = this.root.querySelector<HTMLElement>('#skewStpCaption')!
     caption.textContent = L(`STPE сейчас: ${stp.toFixed(1)} · EF-квантили — справочная выборка, NONTOR без распределения.`, `Current STPE: ${stp.toFixed(1)} · EF quantiles are reference climatology; NONTOR distribution unavailable.`)
   }
