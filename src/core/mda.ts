@@ -1,6 +1,9 @@
 import { L } from '../i18n'
 import { beamHeightOver, type PPI, RADAR_TILTS } from './ppi'
 
+/** Both radar editions supply the same inputs to the circulation detector. */
+type DetectionScan = Pick<PPI, 'model' | 'dbzAt' | 'polar' | 'prepare' | 'site' | 'tilts' | 'velocityTilts'>
+
 /** Polar scan of the detection: 500 m gates out to 60 km, 1.5° beams. */
 const STEP = 500, GATES = 120, BEAMS = 240
 /** Smallest change of radial velocity across a shear segment, m/s (a rotational velocity of 5 m/s). */
@@ -84,7 +87,7 @@ function segments(v: Float32Array, gate: number, range: number) {
 }
 
 /** 2D features of one tilt: segments at neighbouring gates whose azimuth spans overlap. */
-function features(ppi: PPI, tilt: number, velocity: Float32Array) {
+function features(ppi: DetectionScan, tilt: number, velocity: Float32Array) {
   const segs: { gate: number; b0: number; b1: number; dv: number; length: number }[] = []
   for (let g = 0; g < GATES; g++) for (const s of segments(velocity, g, (g + 1) * STEP)) segs.push({ gate: g, ...s })
   const parent = segs.map((_, i) => i), root = (i: number): number => parent[i] === i ? i : (parent[i] = root(parent[i]))
@@ -113,7 +116,7 @@ export class MesocycloneDetector {
   private nextId = 1
 
   /** One volume scan; with the storm motion (u, v, m/s) hook echoes are checked against the inflow side. */
-  scan(ppi: PPI, time: number, motion: readonly [number, number] | null = null) {
+  scan(ppi: DetectionScan, time: number, motion: readonly [number, number] | null = null) {
     ppi.prepare()
     const all: ShearFeature[] = [], velocities = new Map<number, Float32Array>()
     const tilts = ppi.velocityTilts
@@ -235,7 +238,7 @@ export interface HookEcho { x: number; y: number; radius: number; from: number; 
  * strongest would let the echo next to the centre fill the notch). With a
  * ~1.2 km model grid the appendage is a few grid columns wide: the check is of the geometry, not of fine structure.
  */
-export function hookEcho(ppi: PPI, d: Pick<Circulation, 'x' | 'y' | 'base'>, motion: readonly [number, number] | null): HookEcho | null {
+export function hookEcho(ppi: DetectionScan, d: Pick<Circulation, 'x' | 'y' | 'base'>, motion: readonly [number, number] | null): HookEcho | null {
   if (d.base > 3000) return null
   const sectors = Array.from({ length: HOOK_SECTORS }, (_, s) => {
     const a = (s + .5) * 2 * Math.PI / HOOK_SECTORS

@@ -121,7 +121,7 @@ const fmt = (v: number, digits: number) => (v > 0 && digits === 0 && v % 1 === 0
  */
 export class RadarPanel {
   private readonly viewport = new MapViewport()
-  private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
+  readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly raster: HTMLCanvasElement; private readonly rasterCtx: CanvasRenderingContext2D
   private ppi: PPI | null = null; private image: ImageData | null = null
   private lastTime = -1; private lastDraw = 0; private lastComposite = 0; private hover: Point | null = null
@@ -165,7 +165,7 @@ export class RadarPanel {
   private deleteArmed = 0
   open = false
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, signal?: AbortSignal) {
     const strengths = (Object.keys(MESO_STRENGTH) as MesoStrength[]).map((s, i, all) => `<div class="mda--${s}"><i></i><span>${[L('Циркуляция', 'Circulation'), L('Слабый', 'Weak'), L('Умеренный', 'Moderate'), L('Сильный', 'Strong')][i]}</span><span class="num">${i ? `≥ ${MESO_STRENGTH[s].vrot}` : `< ${MESO_STRENGTH[all[1]].vrot}`} ${L('м/с', 'm/s')}</span></div>`).join('')
     const seg = (name: string, options: [string, string][]) => `<div class="seg seg--block seg--instrument" data-seg="${name}">${options.map(([v, t]) => `<button data-value="${v}">${t}</button>`).join('')}</div>`
     this.root = instrumentScreen(host, 'radar-app', `METEOLAB DOPPLER · <span id="radarName">${RADARS[this.radar].name} · ${RADARS[this.radar].band}</span>`,
@@ -290,8 +290,8 @@ export class RadarPanel {
     // On a narrow screen a swipe over the canvas scrolls the panel (touch-action: pan-y); a touch on an end of the line,
     // or while picking points, is a drag or a tap instead.
     c.addEventListener('touchstart', e => { const t = e.touches[0]; if (t && (this.picking || this.handleAt(t.clientX, t.clientY))) e.preventDefault() }, { passive: false })
-    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open && !editor.open && !comparison.open) this.toggle(false) })
-    addEventListener('resize', () => this.open && this.draw())
+    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open && !editor.open && !comparison.open) this.toggle(false) }, { signal })
+    addEventListener('resize', () => this.open && this.draw(), { signal })
     this.showGrid()
     this.showRadar()
     this.setProduct('Z')

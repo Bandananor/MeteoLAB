@@ -535,7 +535,7 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** Trilinear sample at fractional grid coordinates (periodic in x, y; clamped in z). */
-  sample(a: Float32Array, x: number, y: number, z: number) {
+  sample(a: ArrayLike<number>, x: number, y: number, z: number) {
     const { nx, ny, nz, layer } = this.grid
     // z0 stops one level below the top so the top node itself can take weight 1 (no leak from the level below).
     x = mod(x, nx); y = mod(y, ny); z = clamp(z, 0, nz - 1)
@@ -923,6 +923,8 @@ export class AtmosphereModel implements TaskModel {
   /** Breakup of two-moment rain (rain2m.ts RainBreakup), off by default; STORMLAB_BREAKUP=nssl or morrison sets it. */
   rainBreakup: RainBreakup = ((b?: string) => b === 'nssl' || b === 'morrison' ? b : 'none')((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env?.STORMLAB_BREAKUP)
   // Created with the model, so that their shared arrays exist before any helper thread attaches.
+  /** Smagorinsky-Lilly eddy viscosity (m²/s) for IRAM radar diagnostics. */
+  get radarEddyViscosity(): Float64Array { return this.turbulence.km }
   private readonly flux: FluxTransport; private readonly turbulence: Turbulence
   private readonly memory: Memory
   /** Mass the positivity fix moved in each transport task of this step (summed in task order into negativeFilled). */

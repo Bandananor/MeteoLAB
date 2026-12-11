@@ -10,6 +10,14 @@ import { L } from './i18n'
 import { elapsedShort } from './clock'
 
 /** The screen width the phone layout is suggested for. */
+export function instrumentChoice() {
+  return `<div class="menu__group"><span class="label">${L('Интерфейс приборов', 'Instrument layout')}</span>
+    <div class="seg seg--text seg--block seg--touch" role="group" aria-label="${L('Интерфейс приборов', 'Instrument layout')}">
+      <button data-instrument-choice="original">${L('Оригинал', 'Original')}</button>
+      <button data-instrument-choice="iram">IRAM v20</button>
+    </div></div>`
+}
+
 export const PHONE_QUERY = '(max-width: 760px)'
 export type Layout = 'phone' | 'desktop'
 const LAYOUT_KEY = 'meteolab-layout', GESTURE_KEY = 'meteolab-gestures-seen', GUIDE_KEY = 'meteolab-guide-offered'
@@ -137,6 +145,7 @@ export class Hud {
     app.appendChild(this.scrim)
     this.menu = document.createElement('div'); this.menu.className = 'menu-anchor m-only'; this.menu.hidden = true
     this.menu.innerHTML = `<div class="menu menu--touch" role="menu">
+      ${instrumentChoice()}
       <button class="menu__item" role="menuitem" data-tool="#radarOpen"><span class="menu__glyph">◉</span>${L('Радар', 'Radar')}</button>
       <button class="menu__item" role="menuitem" data-tool="#mapsOpen"><span class="menu__glyph">▦</span>${L('2D-просмотр прогона…', 'Open a run in 2D…')}</button>
       <button class="menu__item" role="menuitem" data-tool="#skewOpen"><span class="menu__glyph">⟋</span>Skew-T</button>

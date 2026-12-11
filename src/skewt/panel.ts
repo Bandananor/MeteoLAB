@@ -58,7 +58,7 @@ interface TemperatureDraft {
  * is the live sounding (src/core/live.ts: the model now, away from the storms), the starting one faint behind it.
  */
 export class SkewTPanel {
-  private readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
+  readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
   private readonly hodograph: HTMLCanvasElement
   private readonly thetaCanvas: HTMLCanvasElement
   private model: AtmosphereModel | null = null
@@ -84,7 +84,7 @@ export class SkewTPanel {
   onApply?: (sounding: NonNullable<SimConfig['sounding']>) => void
   open = false
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, signal?: AbortSignal) {
     this.root = instrumentScreen(host, 'skewt-app', 'METEOLAB · SKEW-T LOG-P',
       `<span>${L('ЧАСТИЦА', 'PARCEL')} <b id="skewKind">ML</b></span><span>${L('ЗОНД', 'PROBE')} <b id="skewProbe">—</b></span><span>${L('СРЕДА', 'ENVIRONMENT')} <b id="skewLive">${L('ИСХОДНАЯ', 'INITIAL')}</b></span><span>T+ <b id="skewTime">00:00</b></span>`,
       section(L('Начальное зондирование', 'Initial sounding'), `
@@ -129,8 +129,8 @@ export class SkewTPanel {
     this.root.querySelectorAll<HTMLButtonElement>('[data-probe]').forEach(b => b.addEventListener('click', () => { this.probe = b.dataset.probe as Probe; this.mark(); this.refresh(this.cell, true) }))
     this.canvas.addEventListener('mousemove', e => { if (this.draft) return; const r = this.canvas.getBoundingClientRect(); this.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; this.draw() })
     this.canvas.addEventListener('mouseleave', () => { this.hover = null; this.draw() })
-    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open) this.toggle(false) })
-    addEventListener('resize', () => this.open && this.draw())
+    addEventListener('keydown', e => { if (e.key === 'Escape' && this.open) this.toggle(false) }, { signal })
+    addEventListener('resize', () => this.open && this.draw(), { signal })
     ;(this.root.querySelector('#skewPast') as HTMLInputElement).addEventListener('change', e => { this.showPast = (e.target as HTMLInputElement).checked; this.draw() })
     ;(this.root.querySelector('#skewMoment') as HTMLInputElement).addEventListener('input', e => {
       const v = Number((e.target as HTMLInputElement).value)

@@ -1,0 +1,335 @@
+:where(html[data-instruments="iram"]) {
+  .x-sector-tools { display: flex; flex-direction: column; gap: 7px; padding: 9px; margin: 6px 0; border: 1px solid #b5a27c; background: rgba(235, 190, 110, .10); }
+  .x-sector-tools[hidden] { display: none; }
+  .x-sector-tools .field { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  .x-sector-tools label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-caption); }
+  .x-sector-tools .input { width: 82px; min-height: 28px; }
+  /* Scientific plotting surfaces: pure black, like operational sounding, lightning and surface-analysis displays. */
+  :is(.skewt-app, .detector-app, .analysis-app) {
+    --instrument-bg: #000000;
+    --instrument-grid: rgba(160, 190, 200, .18);
+    --instrument-grid-strong: rgba(190, 210, 220, .38);
+    --instrument-label: #b7c5cc;
+  }
+  :is(.skewt-app, .detector-app, .analysis-app) .instrument__screen { background: #000000; }
+  /* METEOLAB radar workstation — compact IRAM-inspired operator layout. */
+  .radar-app.instrument {
+    --bg: #c9c9c9;
+    --surface-1: #eeeeec;
+    --surface-2: #e2e2df;
+    --surface-3: #d3d4d1;
+    --line: #a7aaa7;
+    --line-strong: #777d7b;
+    --text: #202523;
+    --text-2: #3f4744;
+    --text-3: #626b67;
+    --accent: #176f9d;
+    --accent-hover: #0e5e89;
+    --accent-press: #0a4e73;
+    --on-accent: #fff;
+    --accent-soft: #d2e7f2;
+    --hover: rgba(15, 50, 65, .08);
+    --press: rgba(15, 50, 65, .14);
+    --instrument-bg: #bfc2c0;
+    --instrument-bar: #d7d9d7;
+    --instrument-grid: rgba(52, 62, 59, .25);
+    --instrument-grid-strong: rgba(35, 44, 41, .55);
+    --instrument-label: #48524e;
+    color-scheme: light;
+    background: #c9c9c9;
+    color: #202523;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  .radar-app .ibar {
+    height: 42px;
+    gap: 12px;
+    padding: 0 9px;
+    background: linear-gradient(#f2f3f1, #d7d9d7);
+    border-bottom: 1px solid #929895;
+    box-shadow: inset 0 1px #fff;
+  }
+  .radar-app .ibar__name { color: #26332e; font: 700 12px/1 Arial, sans-serif; letter-spacing: .035em; }
+  .radar-app .ibar__fields { gap: 14px; color: #4f5c56; font: 11px/1.1 "JetBrains Mono", monospace; }
+  .radar-app .ibar__fields b { color: #1d2924; font-weight: 700; }
+  .radar-app .ibar .btn {
+    min-height: 27px;
+    padding: 0 9px;
+    border: 1px solid #929a95;
+    border-radius: 2px;
+    background: linear-gradient(#fff, #d8dcd9);
+    color: #26332e;
+    box-shadow: inset 0 1px #fff, 0 1px 1px rgba(0,0,0,.08);
+    font: 11px Arial, sans-serif;
+  }
+  .radar-app .instrument__body { grid-template-columns: minmax(0, 1fr) clamp(310px, 30vw, 390px); }
+  .radar-app .instrument__screen {
+    background: #c4c7c5;
+    border-right: 1px solid #8e9691;
+  }
+  .radar-app .instrument__screen > canvas {
+    inset: 9px;
+    width: calc(100% - 18px);
+    height: calc(100% - 18px);
+    background: #c4c7c5;
+  }
+  .radar-app .instrument__side {
+    background: #ededeb;
+    border-left: 1px solid #fff;
+    color: #252b28;
+    scrollbar-color: #9da49f #e3e5e2;
+    scrollbar-width: thin;
+  }
+  .radar-app .psec { gap: 7px; padding: 9px 11px; border-top: 1px solid #c2c6c2; }
+  .radar-app .psec__title {
+    padding-bottom: 5px;
+    border-bottom: 1px solid #c8ccc8;
+    color: #263c32;
+    font: 700 12px/1.1 Arial, sans-serif;
+    text-transform: uppercase;
+    letter-spacing: .035em;
+  }
+  .radar-app .label, .radar-app .field__label { color: #424c47; font: 11px/1.25 Arial, sans-serif; }
+  .radar-app .t-caption, .radar-app .psec__hint, .radar-app .help { color: #5b6560; font: 10px/1.35 Arial, sans-serif; }
+  .radar-app .select select,
+  .radar-app .input,
+  .radar-app select,
+  .radar-app input:not([type="checkbox"]):not([type="range"]) {
+    border: 1px solid #aeb5b0;
+    border-radius: 2px;
+    background: #fff;
+    color: #202923;
+    font: 11px Arial, sans-serif;
+  }
+  .radar-app .tilts { gap: 3px; }
+  .radar-app .tilts > button,
+  .radar-app .seg--instrument button {
+    min-height: 25px;
+    height: 26px;
+    border: 1px solid #a4aca7;
+    border-radius: 2px;
+    background: linear-gradient(#fff, #dfe2df);
+    color: #29332e;
+    box-shadow: inset 0 1px #fff;
+    font: 11px Arial, sans-serif;
+  }
+  .radar-app .tilts > button[aria-pressed="true"],
+  .radar-app .seg--instrument button[aria-pressed="true"] {
+    border-color: #276f91;
+    background: linear-gradient(#d7edf7, #a9d2e5);
+    color: #123e55;
+    box-shadow: inset 0 0 0 1px rgba(39,111,145,.2);
+    font-weight: 700;
+  }
+  .radar-app .seg--instrument { gap: 3px; }
+  .radar-app .radar-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+  .radar-app .radar-buttons .btn,
+  .radar-app .btn--xs {
+    min-height: 24px;
+    padding: 2px 7px;
+    border: 1px solid #a5ada8;
+    border-radius: 2px;
+    background: linear-gradient(#fff, #dfe2df);
+    color: #26332d;
+    font: 10px Arial, sans-serif;
+  }
+  .radar-app .check { color: #39443e; font: 11px/1.3 Arial, sans-serif; }
+  .radar-app .kv { font: 10px/1.35 "JetBrains Mono", monospace; }
+  .radar-app .colorbar__bar { border: 1px solid #777f7a; border-radius: 0; }
+  .radar-app .colorbar__ticks { color: #3f4944; font: 9px "JetBrains Mono", monospace; }
+  .radar-app .stat { color: #27332d; }
+  /* MDA cards follow the light IRAM operator-panel theme; strength remains encoded by the accent. */
+  .radar-app .mda {
+    border: 1px solid #c5cbc6;
+    border-left: 4px solid var(--c);
+    border-radius: 2px;
+    padding: 8px 9px;
+    background: linear-gradient(180deg, #f8f9f7 0%, #e5e8e5 100%);
+    color: #27332d;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 1px 1px rgba(25,35,29,.08);
+  }
+  .radar-app .mda__id { color: #fff; background: var(--c); }
+  .radar-app .mda__name { color: #26332d; }
+  .radar-app .mda__hook { color: #39443e; }
+  .radar-app .mda__hook b { color: #a52e28; }
+  .radar-app .mda__model { color: #68736c; }
+  .radar-app .mda-legend > div { color: #34413a; }
+  .radar-app .mda-legend .num { color: #68736c; }
+  @media (max-width: 760px) {
+    .radar-app.instrument { height: 100dvh; grid-template-rows: auto minmax(0,1fr); }
+    .radar-app .ibar { min-height: 42px; height: auto; flex-wrap: wrap; padding: 6px; gap: 6px; }
+    .radar-app .ibar__fields { order: 3; width: 100%; overflow-x: auto; }
+    .radar-app .instrument__body { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(260px, 48vh) minmax(0,1fr); }
+    .radar-app .instrument__side { border-left: 0; border-top: 1px solid #8e9691; }
+  }
+
+  /* IRAM workstation chrome: compact menu, icon/product toolbar and a persistent instrument status strip. */
+  .radar-app.instrument { grid-template-rows: auto auto 48px minmax(0,1fr) 24px; }
+  .radar-app .iram-menubar { display:flex; align-items:center; gap:0; min-height:25px; padding:0 5px; background:linear-gradient(#f7f7f6,#d9dcda); border-bottom:1px solid #969d99; color:#202722; font:11px Arial,sans-serif; }
+  .radar-app .iram-menubar button { height:24px; padding:0 7px; border:0; background:transparent; color:inherit; font:inherit; }
+  .radar-app .iram-menubar button:hover, .radar-app .iram-menubar button:focus-visible { background:#dcebf5; outline:1px solid #6c9bb6; }
+  .radar-app .iram-menubar__spacer, .radar-app .iram-statusbar__spacer { flex:1; }
+  .radar-app .iram-menubar time { padding:0 9px; color:#17251e; font:700 12px "JetBrains Mono",monospace; }
+  .radar-app .iram-toolbar { display:flex; align-items:center; gap:2px; min-height:31px; padding:2px 5px; overflow-x:auto; background:linear-gradient(#eeeeec,#d0d3d0); border-bottom:1px solid #969d99; }
+  .radar-app .iram-toolbar button { flex:0 0 auto; min-width:25px; height:25px; padding:0 5px; border:1px solid #a3aaa5; border-radius:2px; background:linear-gradient(#fff,#dfe2df); color:#23332b; box-shadow:inset 0 1px #fff; font:10px Arial,sans-serif; }
+  .radar-app .iram-toolbar button[aria-pressed="true"] { background:linear-gradient(#d5eafa,#a7cbe0); border-color:#397b9d; color:#173d53; font-weight:700; }
+  .radar-app .iram-toolbar__divider { height:22px; margin:0 4px; border-left:1px solid #a0a6a2; border-right:1px solid #fff; }
+  .radar-app .iram-statusbar { display:flex; align-items:center; gap:14px; min-width:0; padding:0 8px; background:linear-gradient(#f5f5f3,#d8dad8); border-top:1px solid #fff; color:#344039; font:10px Arial,sans-serif; }
+  .radar-app .iram-statusbar span { white-space:nowrap; }
+  .radar-app .iram-statusbar__spacer { flex:1; }
+  @media (max-width:760px) {
+    .radar-app.instrument { grid-template-rows:auto auto minmax(0,1fr) auto; }
+    .radar-app .iram-menubar { overflow-x:auto; }
+    .radar-app .iram-menubar button { flex:0 0 auto; }
+    .radar-app .iram-toolbar { min-height:29px; }
+    .radar-app .iram-statusbar { overflow-x:auto; min-height:24px; }
+  }
+  .radar-archive-timeline { display:grid; grid-template-columns:auto minmax(120px,1fr) minmax(120px,auto); align-items:center; gap:12px; padding:8px 10px; border:1px solid #aeb5b0; background:#e8eae8; color:#344039; font:11px Arial,sans-serif; }
+  .radar-archive-timeline input { width:100%; accent-color:#28789c; }
+  .radar-archive-timeline span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#59635d; font:10px "JetBrains Mono",monospace; }
+  @media (max-width:760px) { .radar-archive-timeline { grid-template-columns:1fr; gap:5px; } }
+
+  /* Full IRAM operator-console layout: map first, archive/product controls at hand, advanced tools folded away. */
+  .radar-app.instrument {
+    grid-template-rows: 25px 31px 42px minmax(0,1fr) 30px 24px;
+    gap: 0;
+    background: #c7c9c7;
+    border: 1px solid #737a76;
+    box-shadow: inset 0 0 0 1px #fff, 0 8px 30px rgba(0,0,0,.24);
+  }
+  .radar-app .ibar {
+    min-width: 0;
+    height: 42px;
+    padding: 0 7px;
+    gap: 8px;
+    border-bottom: 1px solid #8e9691;
+    background: linear-gradient(#f7f8f6 0%, #d8dbd8 100%);
+  }
+  .radar-app .ibar__name { flex: 0 0 auto; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .radar-app .ibar__fields { flex: 1 1 auto; min-width: 0; gap: 10px; overflow: hidden; }
+  .radar-app .ibar__fields > span { white-space: nowrap; }
+  .radar-app .ibar .btn { flex: 0 0 auto; }
+  .radar-app .instrument__body {
+    min-height: 0;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(350px, 30.5%);
+    gap: 0;
+    background: #c4c7c5;
+  }
+  .radar-app .instrument__screen {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    background: #c4c7c5;
+    border: 0;
+    border-right: 2px solid #858d88;
+    box-shadow: inset -1px 0 #fff;
+  }
+  .radar-app .instrument__screen > canvas {
+    inset: 5px;
+    width: calc(100% - 10px);
+    height: calc(100% - 10px);
+    background: #c4c7c5;
+    image-rendering: auto;
+  }
+  .radar-app .instrument__side {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    overflow: auto;
+    padding: 0;
+    background: #e8e9e7;
+    border: 0;
+    border-left: 1px solid #fff;
+  }
+  .radar-app .instrument__side > .psec { flex: 0 0 auto; }
+  .radar-app .instrument__side > .psec:nth-child(1) { order: 0; }
+  .radar-app .instrument__side > .psec:nth-child(2) { order: 1; }
+  .radar-app .instrument__side > .psec:nth-child(3) { order: 2; }
+  .radar-app .instrument__side > .psec:nth-child(5) { order: 3; }
+  .radar-app .instrument__side > .psec:nth-child(7) { order: 4; }
+  .radar-app .instrument__side > .psec:nth-child(4) { order: 5; }
+  .radar-app .instrument__side > .psec:nth-child(6) { order: 6; }
+  .radar-app .psec { padding: 7px 9px; gap: 5px; }
+  .radar-app .psec__title {
+    margin: 0;
+    padding: 5px 7px;
+    background: linear-gradient(#f7f8f6,#d7dad7);
+    border: 1px solid #b1b7b2;
+    border-bottom-color: #9da49f;
+    color: #26332d;
+    font: 700 11px Arial,sans-serif;
+  }
+  .radar-app .iram-advanced { flex: 0 0 auto; border-top: 1px solid #b5bbb6; }
+  .radar-app .iram-advanced > summary {
+    position: sticky;
+    top: 0;
+    min-height: 27px;
+    display: flex;
+    align-items: center;
+    padding: 4px 10px;
+    background: linear-gradient(#f7f8f6,#d9dcda);
+    border-bottom: 1px solid #b5bbb6;
+    color: #29362f;
+    cursor: pointer;
+    font: 700 11px Arial,sans-serif;
+    list-style: none;
+  }
+  .radar-app .iram-advanced > summary::-webkit-details-marker { display:none; }
+  .radar-app .iram-advanced > summary::before { content:'＋'; width:18px; color:#365c49; font-weight:700; }
+  .radar-app .iram-advanced[open] > summary::before { content:'−'; }
+  .radar-app .iram-advanced .psec { border: 0; background: #e8e9e7; }
+  .radar-app .iram-advanced .psec__title { display:none; }
+  .radar-app .iram-playback {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 3px 9px;
+    background: linear-gradient(#f1f2f0,#d2d5d2);
+    border-top: 1px solid #fff;
+    border-bottom: 1px solid #929a95;
+    color: #26332d;
+    font: 11px Arial,sans-serif;
+  }
+  .radar-app .iram-playback__label { color:#59635e; font-size:9px; font-weight:700; letter-spacing:.04em; }
+  .radar-app .iram-playback b { min-width:72px; color:#1e3e2d; font:700 12px 'JetBrains Mono',monospace; }
+  .radar-app .iram-playback__spacer { flex:1; }
+  .radar-app .iram-playback__hint { color:#66716b; font-size:10px; }
+  .radar-app .iram-playback button {
+    min-height:22px; padding:2px 9px; border:1px solid #9da69f; border-radius:2px;
+    background:linear-gradient(#fff,#dce0dc); color:#26352d; font:10px Arial,sans-serif;
+  }
+  .radar-app .iram-statusbar { min-height:24px; border-top:1px solid #fff; }
+  .radar-app .iram-toolbar button { min-width:28px; font-weight:700; }
+  .radar-app .iram-toolbar button[data-iram-product="Z"] { color:#123eaa; }
+  .radar-app .iram-toolbar button[data-iram-product="V"] { color:#087a38; }
+  .radar-app .iram-toolbar button[data-iram-product="SRV"] { color:#a52a2a; }
+  @media (max-width: 900px) {
+    .radar-app.instrument { grid-template-rows:auto auto auto minmax(0,1fr) auto 24px; }
+    .radar-app .instrument__body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(280px,55vh) minmax(220px,1fr); }
+    .radar-app .instrument__screen { border-right:0; border-bottom:2px solid #858d88; }
+    .radar-app .ibar { flex-wrap:wrap; height:auto; min-height:42px; }
+    .radar-app .ibar__fields { order:3; width:100%; flex-basis:100%; }
+    .radar-app .iram-playback__hint { display:none; }
+  }
+  /* IRAM-style model-frame playback strip. */
+  .radar-app .iram-playback input[type="range"] { flex:1 1 180px; min-width:90px; max-width:520px; height:15px; accent-color:#28789c; }
+  .radar-app .iram-playback__hint { min-width:105px; text-align:right; font:9px "JetBrains Mono",monospace; }
+  .radar-app .iram-playback button { flex:0 0 auto; }
+  @media (max-width:760px) {
+    .radar-app .iram-playback { flex-wrap:wrap; gap:6px; }
+    .radar-app .iram-playback input[type="range"] { order:5; flex-basis:100%; max-width:none; }
+  }
+  .radar-app .iram-operator { padding:0 8px; color:#405b8e; font:11px "JetBrains Mono",monospace; }
+
+  /* IRAM radar scale: a vertical colour strip with its numeric values to the right. */
+  .radar-app .colorbar--vertical { display:flex; flex-direction:row; align-items:stretch; justify-content:flex-start; gap:7px; min-height:176px; height:176px; width:max-content; max-width:100%; }
+  .radar-app .colorbar--vertical .colorbar__bar { width:14px; min-width:14px; height:176px; min-height:176px; }
+  .radar-app .colorbar--vertical .colorbar__ticks { position:relative; display:block; width:54px; height:176px; min-height:176px; font:9px "JetBrains Mono",monospace; color:#3f4944; font-variant-numeric:tabular-nums; }
+  .radar-app .colorbar--vertical .colorbar__ticks span { left:0; white-space:nowrap; }
+  .radar-app #radarPhenomena .phenomena-legend { max-height:310px; overflow:auto; padding-right:2px; }
+  .radar-app [data-seg="xs"] button[data-value="PHEN"][hidden] { display:none; }
+
+}

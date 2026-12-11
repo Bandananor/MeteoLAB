@@ -109,14 +109,19 @@ export const readings = (items: [string, string][]) => items.map(([k, v]) => `<d
 export const press = (buttons: Iterable<HTMLElement>, pressed: (b: HTMLElement) => boolean) => { for (const b of buttons) b.setAttribute('aria-pressed', String(pressed(b))) }
 
 export interface InstrumentPalette { bg: string; bar: string; grid: string; gridStrong: string; label: string; text: string; meso: Record<MesoStrength, string> }
-let palette: InstrumentPalette | null = null
-/** The canvases' colours (styles/tokens.css --instrument-*, --meso-*): the same in both themes, read once. */
+let palettes = new WeakMap<HTMLElement, InstrumentPalette>()
+/** Each instrument has its own CSS palette: radar keeps its map colours, while scientific plots can use black. */
 export function instrumentPalette(root: HTMLElement): InstrumentPalette {
-  if (palette) return palette
+  const cached = palettes.get(root)
+  if (cached) return cached
   const css = getComputedStyle(root), v = (name: string) => css.getPropertyValue(name).trim()
-  palette = {
+  const palette: InstrumentPalette = {
     bg: v('--instrument-bg'), bar: v('--instrument-bar'), grid: v('--instrument-grid'), gridStrong: v('--instrument-grid-strong'), label: v('--instrument-label'), text: v('--text'),
     meso: { circulation: v('--meso-circulation'), weak: v('--meso-weak'), moderate: v('--meso-moderate'), strong: v('--meso-strong') },
   }
+  palettes.set(root, palette)
   return palette
 }
+
+/** Switching instrument styles also changes the mounted analysis and detector canvases. */
+export function resetInstrumentPalettes() { palettes = new WeakMap() }
