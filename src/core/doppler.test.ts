@@ -32,11 +32,11 @@ describe('Doppler velocity and composite reflectivity', () => {
     model.u.fill(12); model.v.fill(6); model.w.fill(0); model.rain.fill(1e-3)
     const ppi = new PPI(model, 64, 45)
     ppi.tilt = 2.4; ppi.sample()
-    const base = Math.max(...ppi.velocity.map(Math.abs))
+    const base = Math.max(...ppi.velocity.filter((_, i) => !ppi.inBlindZone(i)).map(Math.abs))
     ppi.stormMotion = [12, 6]; ppi.sample()
     // Air moving with the storm: only the falling rain is left (-V_t sin el, under 0.5 m/s at 2.4°).
     expect(base).toBeGreaterThan(10)
-    expect(Math.max(...ppi.velocity.map(Math.abs))).toBeLessThan(.5)
+    expect(Math.max(...ppi.velocity.filter((_, i) => !ppi.inBlindZone(i)).map(Math.abs))).toBeLessThan(.5)
   })
 
   it('measures the wind over the ground and sees the storm move past when the domain follows it', () => {
@@ -86,12 +86,12 @@ describe('Doppler velocity and composite reflectivity', () => {
       expect(ppi.vil[i] / expected).toBeGreaterThan(.8); expect(ppi.vil[i] / expected).toBeLessThan(1.05)
     }
     // Rain below the melting level gives no hail size; strong echo through the hail growth zone does (2.8).
-    expect(Math.max(...ppi.mesh)).toBe(0)
+    expect(Math.max(...ppi.mesh.filter((_, i) => !ppi.inBlindZone(i)))).toBe(0)
     const hail = small(), { zs: hz } = hail.grid
     for (let z = 0; z < nz; z++) if (hz[z] < 10_000) for (let c = 0; c < layer; c++) hail.hail[c + z * layer] = 4e-3
     const far = new PPI(hail, 64, 45)
     far.site = { x: 0, y: 0 }; far.layout(); far.composite()
-    const big = Math.max(...far.mesh)
+    const big = Math.max(...far.mesh.filter((_, i) => !far.inBlindZone(i)))
     expect(big).toBeGreaterThan(19); expect(big).toBeLessThan(150)
     // Echo above VIL_MAX_DBZ counts as VIL_MAX_DBZ: hail adds no more.
     // Folding: within ±v_N as measured, beyond it over to the other sign by 2 v_N (2.8); S-band 28 m/s, C-band 13.

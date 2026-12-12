@@ -1,3 +1,4 @@
+import { L } from '../i18n'
 import { PPI } from '../core/ppi'
 import { PPI as Extended } from '../core/iram-ppi'
 import { DBZ_FLOOR } from '../core/radar'
@@ -7,6 +8,17 @@ type Point = { x: number; y: number }
 type Box = Point & { w: number; h: number }
 type Bins = NonNullable<PPI['bins']>
 const PIXEL = 125 // Cartesian mode and comparison exports only.
+
+export function blindZoneText(range: number) {
+  return L('Мёртвая зона · нет данных', 'Blind zone · no data') + ' (' + Math.round(range) + L(' м)', ' m)')
+}
+
+export function coverageNote(id: string) {
+  if (id === 'x') return L('Принят один строб для короткого импульса. Реальная граница зависит от режима.', 'One gate assumed for short pulses. Actual coverage varies with mode.')
+  if (id === 'dwd') return L('В модели исключён один строб. В обзоре Эссена он ниже порога обнаружения, в Бостедте есть сигнал.', 'One gate assumed. It was below threshold in an Essen sweep but contained echoes at Boostedt.')
+  if (id === 'wsr88d') return L('Первый строб Level II с центром 2125 м.', 'First Level II gate centred at 2125 m.')
+  return ''
+}
 
 export function profileBins(profile: { gate: number; velocityGate?: number; step: number }, product: string) {
   const gate = product === 'V' || product === 'SRV' ? profile.velocityGate ?? profile.gate : profile.gate
@@ -125,7 +137,20 @@ export class RadarMap {
       this.dirty = false
     }
     ctx.imageSmoothingEnabled = false
+    // Coarse display cells can straddle the minimum range. Clip their
+    // footprint as well as excluding masked samples from the source scan.
+    if (scan.profile.minRange) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(box.x, box.y, box.w, box.h)
+      const x = box.x + scan.site.x * box.w / width, y = box.y + (depth - scan.site.y) * box.h / depth
+      const radius = scan.profile.minRange * box.w / width
+      ctx.moveTo(x + radius, y)
+      ctx.arc(x, y, radius, 0, 2 * Math.PI)
+      ctx.clip('evenodd')
+    }
     if (native) ctx.drawImage(this.canvas, left / ratio, top / ratio, cols / ratio, rows / ratio)
     else ctx.drawImage(this.canvas, box.x, box.y, box.w, box.h)
+    if (scan.profile.minRange) ctx.restore()
   }
 }

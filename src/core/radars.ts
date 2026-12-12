@@ -1,3 +1,4 @@
+import { MIN_RANGE } from './radar-coverage'
 import { L } from '../i18n'
 
 /**
@@ -17,6 +18,7 @@ export interface RadarProfile {
   /** Wavelength, cm. */ wavelength: number
   /** 3 dB beam width, degrees. */ beam: number
   /** Azimuthal spacing of the radials, degrees (the WSR-88D's super-resolution: 0.5° with a 0.95° beam). */ step: number
+  /** Modelled blind radius in metres. */ minRange: number
   /** Range gate of the reflectivity, m. */ gate: number
   /** Elevation angles of the volume scan, degrees, ascending. */ tilts: readonly number[]
   /**
@@ -42,6 +44,7 @@ export type RadarId = 'wsr88d' | 'dmrl' | 'dwd' | 'x'
 
 export const RADARS: Record<RadarId, RadarProfile> = {
   wsr88d: {
+    minRange: MIN_RANGE.wsr88d,
     name: 'WSR-88D', band: 'S', wavelength: 10, beam: .95, step: .5, gate: 250,
     tilts: [.5, .9, 1.3, 1.8, 2.4, 3.1, 4, 5.1, 6.4, 8, 10, 12.5, 15.6, 19.5], nyquist: 28, range: 460_000, velocityRange: 300_000, volume: 270,
     // NEXRAD Level III (NCEI product descriptions): base and storm-relative velocity, the dual-pol moments ZDR, CC, KDP,
@@ -52,6 +55,7 @@ export const RADARS: Record<RadarId, RadarProfile> = {
     verified: L('наклоны VCP 12/212 и время — документация NWS (WDTD); луч 0,95°, дальности и Найквист 25–34 м/с — по вторичным источникам', 'VCP 12/212 tilts and time — NWS documentation (WDTD); 0.95° beam, ranges and Nyquist 25–34 m/s — secondary sources'),
   },
   dmrl: {
+    minRange: MIN_RANGE.dmrl,
     name: L('ДМРЛ-С', 'DMRL-C'), band: 'C', wavelength: 5.33, beam: 1, step: 1, gate: 500,
     tilts: [.1, .3, .7, 1.1, 1.5, 1.9, 2.3, 2.8, 3.4, 4, 5, 6, 7.5, 9, 11.2, 14, 17.5, 22, 28, 35.5, 45.5, 58, 72, 86],
     velocityTilts: [.1, .3, .7, 1.1, 1.6, 2.2, 2.9, 3.8, 4.8, 6, 7.5, 9, 11.2, 14, 17.5, 22, 28, 35.5, 45.5, 58, 72, 86], velocityGate: 250,
@@ -64,6 +68,7 @@ export const RADARS: Record<RadarId, RadarProfile> = {
     verified: L('наклоны, стробы, дальности, цикл и скорость до ±66 м/с (две частоты импульсов, периоды 1,0 и 1,2 мс) — «Временные методические указания по использованию информации ДМРЛ-С» (Росгидромет, 2014), раздел 4.5; частота и поляризация — брошюра ЛЭМЗ; ширина луча 1° — по вторичным источникам', 'tilts, gates, ranges, cycle and velocities to ±66 m/s (two pulse periods, 1.0 and 1.2 ms) — the Roshydromet guidelines on the DMRL-C (2014), section 4.5; frequency and polarisation — the LEMZ brochure; the 1° beam — secondary sources'),
   },
   dwd: {
+    minRange: MIN_RANGE.dwd,
     name: L('Европейский C (DWD)', 'European C (DWD)'), band: 'C', wavelength: 5.3, beam: 1, step: 1, gate: 250,
     tilts: [.5, 1.5, 2.5, 3.5, 4.5, 5.5, 8, 12, 17, 25], nyquist: 32, range: 180_000, velocityRange: 180_000, volume: 300,
     // DWD radar products (dwd.de "Radarprodukte", read 03.11.2026): sweeps of Z, V, ZDR, rhoHV and PhiDP (no KDP), the
@@ -73,6 +78,7 @@ export const RADARS: Record<RadarId, RadarProfile> = {
     verified: L('всё — Helmert и др., ERAD 2014', 'all — Helmert et al., ERAD 2014'),
   },
   x: {
+    minRange: MIN_RANGE.x,
     name: L('Мобильный X (RaXPol)', 'Mobile X (RaXPol)'), band: 'X', wavelength: 3.08, beam: 1, step: 1, gate: 75,
     tilts: [1, 2, 3, 4, 5, 6, 8, 10, 12, 15], nyquist: 38.5, range: 30_000, velocityRange: 30_000, volume: 20,
     // A research radar gives the moments only (FARM, RaXPol): Z, V, ZDR, rhoHV; KDP from the phase in post-processing.

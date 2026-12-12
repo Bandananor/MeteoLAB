@@ -1,4 +1,4 @@
-import { ExtendedScan as PPI, RadarMap, comparisonGrid, cursorIndex, profileBins, scanSize, strongest } from './radar-map'
+import { ExtendedScan as PPI, RadarMap, blindZoneText, coverageNote, comparisonGrid, cursorIndex, profileBins, scanSize, strongest } from './radar-map'
 import { RADARS, type RadarId, type RadarProduct } from '../core/iram-radars'
 import { MapViewport } from '../map-viewport'
 import { L } from '../i18n'
@@ -451,12 +451,13 @@ export class RadarPanel {
       [L('Длина волны', 'Wavelength'), `${p.wavelength.toFixed(2).replace(/\.?0+$/, '')} ${L('см', 'cm')}`],
       [L('Луч / радиалы', 'Beam / radials'), `${p.beam}° / ${p.step}°`],
       [L('Строб', 'Gate'), p.velocityGate ? `Z ${p.gate} / V ${p.velocityGate} ${L('м', 'm')}` : `${p.gate} ${L('м', 'm')}`],
+      ...(p.minRange ? [[L('Мёртвая зона на карте', 'Map blind radius'), '0–' + p.minRange + L(' м', ' m')]] : []),
       [L('Наклоны', 'Tilts'), p.velocityTilts ? `Z ${p.tilts.length} / V ${p.velocityTilts.length}: ${p.tilts[0]}–${p.tilts[p.tilts.length - 1]}°` : `${p.tilts.length}: ${p.tilts[0]}–${p.tilts[p.tilts.length - 1]}°`],
       [L('Найквист', 'Nyquist'), `±${p.nyquist} ${L('м/с', 'm/s')}`],
       [L('Дальность Z / V', 'Range Z / V'), `${km(p.range)} / ${km(p.velocityRange)}`],
       [L('Объём', 'Volume'), p.volume < 60 ? `${p.volume} ${L('с', 's')}` : `${(p.volume / 60).toFixed(1).replace(/\.0$/, '')} ${L('мин', 'min')}`],
     ] as [string, string][]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')
-    $('#radarVerified').textContent = `${L('Откуда числа', 'Sources')}: ${p.verified}`
+    $('#radarVerified').textContent = `${L('Откуда числа', 'Sources')}: ${p.verified} ${coverageNote(this.radar)}`
     // Only the products this radar's system gives; one it lacks falls back to reflectivity.
     this.root.querySelectorAll<HTMLButtonElement>('[data-product]').forEach(b => { b.hidden = !p.products.includes(b.dataset.product as Product) })
     if (!p.products.includes(this.product)) this.setProduct('Z')
@@ -1199,6 +1200,7 @@ export class RadarPanel {
     const ppi = this.ppi!, out = this.root.querySelector<HTMLElement>('#radarReadout')!, s = this.cut, hv = this.xsHover
     if (hv && s) {
       const g = Math.min(s.gates - 1, Math.floor(hv.d / s.length * s.gates)), k = Math.min(s.rows - 1, Math.floor(hv.h / XS_DZ)), i = k * s.gates + g, values = this.xsValues(), field = this.xs.field
+      if (s.range[g] < ppi.profile.minRange) { out.innerHTML = readings([[L('До радара', 'To the radar'), blindZoneText(s.range[g])]]); return }
       out.innerHTML = readings([[L('От A', 'From A'), `${(hv.d / 1000).toFixed(1)} ${L('км', 'km')}`], [L('Высота', 'Height'), `${(hv.h / 1000).toFixed(2)} ${L('км', 'km')}`], [L('До радара', 'To the radar'), `${(s.range[g] / 1000).toFixed(1)} ${L('км', 'km')}`],
         [L('Отражаемость', 'Reflectivity'), s.dbz[i] < 5 ? NO_ECHO : `${s.dbz[i].toFixed(0)} dBZ`], ...(field === 'Z' || !values ? [] : [[XS_FIELDS[field].reading, this.describe(values[i], this.xsKind(), 'in')] as [string, string]])])
       return
@@ -1206,6 +1208,7 @@ export class RadarPanel {
     const values = this.values()
     if (!this.hover || !values) { out.innerHTML = readings([[L('курсор', 'cursor'), L('вне экрана', 'off the screen')]]); return }
     const b = ppi.beamAt(this.hover.x, this.hover.y), i = cursorIndex(ppi, this.hover, this.pixelKm)
+    if (b.range < ppi.profile.minRange || (i >= 0 && ppi.inBlindZone(i))) { out.innerHTML = readings([[L('Дальность', 'Range'), blindZoneText(b.range)]]); return }
     if (i < 0) { out.innerHTML = readings([[L('курсор', 'cursor'), L('вне дальности', 'out of range')]]); return }
     const kind = this.kind(), name = { Z: L('Отражаемость', 'Reflectivity'), V: L('Скорость', 'Velocity'), W: L('Ширина спектра', 'Spectrum width'), PHIDP: 'ΦDP', SHEAR: L('Сдвиг ветра 0–1 км', '0–1 km wind shear'), TURB: L('Турбулентность Kₘ', 'Turbulence Kₘ'), NROT: 'NROT', ZDR: 'ZDR', RHO: 'ρhv', KDP: 'KDP', VIL: 'VIL', ET: L('Высота эха', 'Echo top'), MESH: 'MESH', R: L('Интенсивность', 'Rain rate') }[kind], volume = VOLUME.includes(this.product)
     out.innerHTML = readings([[L('Азимут', 'Azimuth'), this.azimuthText(b.azimuth)], [L('Дальность', 'Range'), `${(b.range / 1000).toFixed(1)} ${L('км', 'km')}`], ...(volume || kind === 'SHEAR' ? [] : [[L('Высота луча', 'Beam height'), `${(b.height / 1000).toFixed(2)} ${L('км', 'km')}`] as [string, string]]),

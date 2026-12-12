@@ -138,6 +138,7 @@ export class PPI {
   profile: RadarProfile = RADARS.wsr88d
   /** Range from the radar of each pixel's sample point, m (layout()). */
   private readonly range: Float32Array
+  inBlindZone(i: number) { return this.range[i] < this.profile.minRange }
   /** Storm motion (u, v, m/s) to subtract from the radial velocity (storm-relative velocity), or null (base velocity). */
   stormMotion: readonly [number, number] | null = null
   /** Whether prepare(), sample() and section() also do ZDR, rho_hv and KDP. */
@@ -350,7 +351,7 @@ export class PPI {
     const path = this.attenuate ? this.pathAttenuation(this.tilt) : null
     for (let i = 0; i < this.dbz.length; i++) {
       const z = gz[i]
-      if (z < 0 || this.range[i] > range) { this.dbz[i] = DBZ_FLOOR; this.velocity[i] = this.zdr[i] = this.rho[i] = this.kdp[i] = NaN; continue }
+      if (z < 0 || this.inBlindZone(i) || this.range[i] > range) { this.dbz[i] = DBZ_FLOOR; this.velocity[i] = this.zdr[i] = this.rho[i] = this.kdp[i] = NaN; continue }
       const x = this.gx[i] - ox, y = this.gy[i] - oy, k = path ? this.piaIndex(i, path.gates) : 0
       const weather = path ? Math.max(DBZ_FLOOR, m.sample(this.nodeDbz, x, y, z) - path.pia[k]) : m.sample(this.nodeDbz, x, y, z)
       // Clutter adds its power; its share pulls the velocity to zero and the dual-pol moments to its own.
@@ -419,7 +420,7 @@ export class PPI {
       const gz = this.levelsFor(tilt), path = this.attenuate ? this.pathAttenuation(tilt) : null
       for (let i = 0; i < out.length; i++) {
         const z = gz[i]
-        if (this.range[i] > reach) continue
+        if (this.inBlindZone(i) || this.range[i] > reach) continue
         if (z < 0) {
           // Above the model top: no echo, which closes the tops of the beam below it (once: the higher tilts are higher still).
           if (!Number.isNaN(last[i]) && lastH[i] < Infinity) { const h = beamHeightOver(this.range[i], tilt); top[i] = Math.max(top[i], crossing(lastH[i], lastD[i], h, DBZ_FLOOR, topDbz)); vgo[i] = Math.max(vgo[i], crossing(lastH[i], lastD[i], h, DBZ_FLOOR, VGO_DBZ)); lastH[i] = Infinity }
@@ -452,7 +453,12 @@ export class PPI {
       }
     }
     for (let i = 0; i < mesh.length; i++) mesh[i] = 2.54 * Math.sqrt(mesh[i])
-    for (let i = 0; i < z1.length; i++) this.rainRate[i] = rainRateOf(z1[i])
+    for (let i = 0; i < z1.length; i++) {
+      if (this.inBlindZone(i)) {
+        // Zero is a valid measured amount. Keep missing volume products transparent.
+        vil[i] = top[i] = mesh[i] = vgo[i] = ngo[i] = this.rainRate[i] = NaN
+      } else this.rainRate[i] = rainRateOf(z1[i])
+    }
   }
 
   /**
@@ -481,7 +487,7 @@ export class PPI {
     for (const tilt of this.tilts) {
       const gz = this.levelsFor(tilt)
       for (let i = 0; i < out.length; i++) {
-        if (this.range[i] > reach) { out[i] = NaN; continue }
+        if (this.inBlindZone(i) || this.range[i] > reach) { out[i] = NaN; continue }
         if (state[i] === 2) continue
         const z = gz[i]
         if (z < 0) { if (state[i] === 1) state[i] = 2; continue }
@@ -509,7 +515,7 @@ export class PPI {
     let trop = 5000; while (trop < top - 2000 && t(trop) - t(trop + 2000) >= 4) trop += 100
     const levels = { h0: this.levelH2 / 1000, h22: h22 / 1000, tropopause: trop / 1000, motion: motion * 3.6 }
     for (let i = 0; i < this.codes.length; i++) {
-      if (this.range[i] > this.profile.range) { this.codes[i] = 31; continue }
+      if (this.inBlindZone(i) || this.range[i] > this.profile.range) { this.codes[i] = 31; continue }
       const g = hooks.length ? this.samplePoint(i % this.w, Math.floor(i / this.w)) : null, hook = !!g && hooks.some(k => Math.hypot(g.x - k.x, g.y - k.y) <= reach)
       const column = { top: this.vgo[i], strongest: this.compositeDbz[i], z1: this.z1[i], z2: this.z2[i], zh3: this.zh3[i], zCore: this.zCore[i], zmax: this.zmax[i], mesh: this.mesh[i], hook }
       this.codes[i] = criteria === 'gimet'
@@ -569,7 +575,7 @@ export class PPI {
       if (h > grid.height) break
       const z = levelAt(grid, h)
       for (let g = 0; g < gates; g++) {
-        if (range[g] > reach || h < low[g] || h > high[g]) continue
+        if (range[g] < this.profile.minRange || range[g] > reach || h < low[g] || h > high[g]) continue
         const gx = gxs[g], gy = gys[g], i = k * gates + g, d = m.sample(this.nodeDbz, gx, gy, z)
         dbz[i] = d
         if (dual && d >= DUAL_MIN_DBZ) { zdr[i] = m.sample(this.nodeZdr, gx, gy, z); rho[i] = m.sample(this.nodeRho, gx, gy, z); kdp[i] = m.sample(this.nodeKdp, gx, gy, z) }
@@ -584,7 +590,7 @@ export class PPI {
   /** Reflectivity (dBZ) the beam of `tilt` sees over a ground point, m (call prepare() first; periodic like the model). */
   dbzAt(x: number, y: number, tilt: number) {
     const m = this.model, grid = m.grid, r = Math.hypot(x - this.site.x, y - this.site.y), h = beamHeightOver(r, tilt)
-    if (h > grid.height || r > this.profile.range) return DBZ_FLOOR
+    if (h > grid.height || r < this.profile.minRange || r > this.profile.range) return DBZ_FLOOR
     const [ox, oy] = this.shift()
     return m.sample(this.nodeDbz, x / grid.dx - ox, y / grid.dy - oy, levelAt(grid, h))
   }
@@ -605,7 +611,7 @@ export class PPI {
       const az = b * 2 * Math.PI / beams, sa = Math.sin(az), ca = Math.cos(az)
       for (let g = 0; g < gates; g++) {
         const r = (g + 1) * step, x = this.site.x + r * sa, y = this.site.y + r * ca, z = levels[g], i = b * gates + g
-        if (z < 0) continue
+        if (r < this.profile.minRange || z < 0) continue
         const gx = x / dx - ox, gy = y / dy - oy, d = m.sample(this.nodeDbz, gx, gy, z)
         dbz[i] = d
         if (d >= VELOCITY_MIN_DBZ && r <= velocityRange) velocity[i] = ((m.sample(m.u, gx, gy, z) + fu) * sa + (m.sample(m.v, gx, gy, z) + fv) * ca) * ce + (m.sample(m.w, gx, gy, z) - m.sample(this.nodeFall, gx, gy, z)) * se
