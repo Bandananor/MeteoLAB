@@ -187,6 +187,7 @@ export interface ModelDiagnostics {
   clipped: number
 }
 
+export type MixingObserver = (dt: number, kh: Float64Array, fields: readonly [Float32Array, ArrayLike<number> | null, number][]) => void
 export type TransportFluxObserver = (flux: FluxTransport, dt: number, fields: readonly Float32Array[]) => void
 
 /** Cloud-scale atmosphere on a periodic box: prognostic u, v, w, theta, q, cloud water, cloud ice, rain, snow, graupel, hail and the cold-pool indicator. */
@@ -952,10 +953,10 @@ export class AtmosphereModel implements TaskModel {
    * src/gpu/dynamics.ts, from the worker): beginStep, then the GPU's stages with dynamicsInputs() written back by
    * setCarried(), then endStep — the same step when gpuDynamics() says the model's transport is the one the GPU does.
    */
-  step(dt: number, observeFlux?: TransportFluxObserver) {
+  step(dt: number, observeFlux?: TransportFluxObserver, observeMix?: MixingObserver) {
     this.beginStep(dt)
     this.dynamics(dt, observeFlux)
-    this.endStep(dt)
+    this.endStep(dt, observeMix)
   }
 
   /**
@@ -1212,14 +1213,14 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** The end of a step: physicsStep (positivity fix, physics), mixStep (turbulence, friction), the projection, afterStep. */
-  endStep(dt: number) {
+  endStep(dt: number, observeMix?: MixingObserver) {
     this.physicsStep(dt)
-    this.finishStep(dt)
+    this.finishStep(dt, observeMix)
   }
 
   /** After the physics, on the CPU: mixStep, the projection, afterStep. */
-  finishStep(dt: number) {
-    this.mixStep(dt)
+  finishStep(dt: number, observeMix?: MixingObserver) {
+    this.mixStep(dt, observeMix)
     this.project(dt)
     this.afterStep(dt)
   }
@@ -1295,7 +1296,7 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** The subgrid turbulence and the surface friction, the ground and top rigid (before the projection). */
-  mixStep(dt: number) {
+  mixStep(dt: number, observeMix?: MixingObserver) {
     const { nz, hz, layer } = this.grid
     const cfg = this.config, e = this.env, u = this.u, v = this.v, w = this.w
     // Smagorinsky-Lilly subgrid mixing of momentum, heat and water (replaces the old horizontal smoothing of theta and q).
@@ -1303,7 +1304,9 @@ export class AtmosphereModel implements TaskModel {
     const fixed = this.fixedViscosity
     if (fixed === null) this.runner.run('viscosity', nz, dt)
     else { turb.km.fill(fixed); turb.kh.fill(fixed) }
-    this.runner.run('mix', this.mixed().length, dt)
+    const fields = this.mixed()
+    observeMix?.(dt, turb.kh, fields)
+    this.runner.run('mix', fields.length, dt)
     // Surface drag on the ground node, which owns half a layer: dV/dt = -C_D (|V| V - |V_env| V_env) / h_0. The
     // environment's own drag is taken as balanced by the large-scale flow that maintains the profile, so the background
     // stays steady (was: u, v *= 0.94 every step, which stopped the ground wind in ~16 s). Applied with the rigid

@@ -1,10 +1,12 @@
 import { saturationAdjust } from './microphysics'
 import { overlapWeights, validateNestGeometry, type NestGeometryOptions } from './nest-geometry'
 import { REFLUX_OWNED_FIELDS, WaterReflux, type RefluxClip } from './nest-reflux'
-import type { AtmosphereModel, TransportFluxObserver } from './model'
+import type { AtmosphereModel, MixingObserver, TransportFluxObserver } from './model'
 
 export interface CoupledNestOptions extends NestGeometryOptions {
   waterReflux?: boolean
+  /** Include horizontal turbulent diffusion in the same limited flux correction. */
+  mixReflux?: boolean
 }
 
 const NONNEGATIVE_FIELDS = [
@@ -40,6 +42,8 @@ export class CoupledNest {
   private readonly reflux?: WaterReflux
   private readonly observeParent?: TransportFluxObserver
   private readonly observeChild?: TransportFluxObserver
+  private readonly mixParent?: MixingObserver
+  private readonly mixChild?: MixingObserver
   lastReflux?: ReturnType<WaterReflux['finish']>
   private readonly fields
   private readonly halo: {
@@ -58,11 +62,16 @@ export class CoupledNest {
     this.validateModels()
     if (!Number.isFinite(parent.time)) throw new Error('Invalid parent clock')
     this.feedback = options.feedback ?? 0.25
+    if (options.mixReflux && !options.waterReflux) throw new Error('Mixing reflux requires water reflux')
     if (options.waterReflux) {
       const reflux = new WaterReflux(parent, child, this.geometry)
       this.reflux = reflux
       this.observeParent = (flux, dt, fields) => reflux.capture(flux, dt, fields, false)
       this.observeChild = (flux, dt, fields) => reflux.capture(flux, dt, fields, true)
+      if (options.mixReflux) {
+        this.mixParent = (dt, kh, fields) => reflux.captureMix(dt, kh, fields, false)
+        this.mixChild = (dt, kh, fields) => reflux.captureMix(dt, kh, fields, true)
+      }
     }
     this.fields = FIELDS.map(name => ({
       parent: parent[name], child: child[name], clamp: nonnegative.has(name),
@@ -213,11 +222,11 @@ export class CoupledNest {
     for (const field of this.fields) field.before.set(field.parent)
     this.lastReflux = undefined
     this.reflux?.begin()
-    parent.step(dt, this.observeParent)
+    parent.step(dt, this.observeParent, this.mixParent)
     parent.time += dt
     const delta = dt / substeps
     for (let m = 1; m <= substeps; m++) {
-      child.step(delta, this.observeChild)
+      child.step(delta, this.observeChild, this.mixChild)
       child.time += delta
       this.updateHalo(m / substeps, delta)
       child.rebalanceNest(delta)

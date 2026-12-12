@@ -31,7 +31,7 @@ interface Face {
   outside: number
 }
 
-/** Replaces the covered water state and corrects its immediate exterior with integrated WENO fluxes. */
+/** Replaces the covered water state and corrects its immediate exterior with integrated transport and optional mixing fluxes. */
 export class WaterReflux {
   private readonly parent: AtmosphereModel
   private readonly child: AtmosphereModel
@@ -42,6 +42,8 @@ export class WaterReflux {
   private readonly yWeights
   private readonly coarseKg: Float64Array
   private readonly fineKg: Float64Array
+  private mixingKg = 0
+  private cumulativeMixingKg = 0
   private totals = { requestedAbsKg: 0, clippedKg: 0, roundoffAbsKg: 0 }
 
   constructor(parent: AtmosphereModel, child: AtmosphereModel, geometry: NestGeometry) {
@@ -77,11 +79,12 @@ export class WaterReflux {
   }
 
   begin() {
+    this.mixingKg = 0
     this.coarseKg.fill(0)
     this.fineKg.fill(0)
   }
 
-  capture(flux: Pick<FluxTransport, 'horizontalScalarFlux'>, dt: number, carried: readonly Float32Array[], fine: boolean) {
+  capture(flux: Pick<FluxTransport, 'horizontalScalarFlux'>, dt: number, carried: readonly Float32Array[], fine: boolean, mixing = false) {
     const model = fine ? this.child : this.parent
     const out = fine ? this.fineKg : this.coarseKg
     const { dx, dy, hz, nz } = model.grid
@@ -95,9 +98,29 @@ export class WaterReflux {
           const value = fine
             ? this.fineFlux(flux, field, face, k)
             : flux.horizontalScalarFlux(field, face.x, face.y, k, axis)
-          out[(s * this.faces.length + e) * nz + k] += sign * dt * measure * hz[k] * value
+          const kg = sign * dt * measure * hz[k] * value
+          out[(s * this.faces.length + e) * nz + k] += kg
+          if (mixing) this.mixingKg += fine ? kg : -kg
         }
       }
+    }
+  }
+
+  /** Same faces as WENO. Diffusive mass flux is positive east/north, opposite to the gradient. */
+  captureMix(dt: number, kh: Float64Array, fields: readonly [Float32Array, ArrayLike<number> | null, number][], fine: boolean) {
+    const m = fine ? this.child : this.parent
+    const { nx, layer, dx, dy, xp, yp } = m.grid
+    for (const [field, base, factor] of fields) {
+      if (field !== m.q && field !== m.cloud && field !== m.ice) continue
+      this.capture({
+        horizontalScalarFlux(a, x, y, k, axis) {
+          const offset = k * layer, i = offset + x + y * nx
+          const j = offset + (axis === 0 ? xp[x] + y * nx : x + yp[y])
+          const bg = base ? base[k] : 0
+          const gradient = ((a[j] - bg) - (a[i] - bg)) / (axis === 0 ? dx : dy)
+          return -m.env.rho[k] * factor * (kh[i] + kh[j]) / 2 * gradient
+        },
+      }, dt, [field], fine, true)
     }
   }
 
@@ -153,10 +176,12 @@ export class WaterReflux {
         if (old > 0) for (const moment of moments) parent[moment][i] *= stored / old
       }
     }
+    this.cumulativeMixingKg += this.mixingKg
     this.totals.requestedAbsKg += requestedAbsKg
     this.totals.clippedKg += clippedKg
     this.totals.roundoffAbsKg += roundoffAbsKg
     return {
+      mixingRequestedKg: this.mixingKg, cumulativeMixingRequestedKg: this.cumulativeMixingKg,
       requestedKg, requestedAbsKg, appliedKg, clippedKg, roundoffKg, roundoffAbsKg,
       cumulativeRequestedAbsKg: this.totals.requestedAbsKg, cumulativeClippedKg: this.totals.clippedKg,
       cumulativeRoundoffAbsKg: this.totals.roundoffAbsKg, interfaceCells: this.faces.length,

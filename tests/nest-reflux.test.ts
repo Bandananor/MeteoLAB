@@ -82,6 +82,48 @@ describe('water reflux at a fixed interface', () => {
       .toBeLessThanOrEqual(1e-10 * report.requestedAbsKg)
   })
 
+  it('integrates diffusion with density, scalar factor and substep weights before limiting', () => {
+    const { parent, child } = models()
+    const r = new WaterReflux(parent, child, validateNestGeometry(parent.grid, child.grid, options))
+    const k = 2, slope = 2 ** -16
+    const { nx, layer } = child.grid
+    parent.cloud.fill(.001)
+    child.cloud.fill(0)
+    for (let i = 0; i < layer; i++) child.cloud[k * layer + i] = (i % nx) * slope
+    const kh = new Float64Array(child.grid.n).fill(120)
+    const west = k * parent.grid.layer + 5 + 7 * parent.grid.nx, east = west + 9
+    const initial = parent.cloud[west]
+    r.begin()
+    for (const dt of [1, 2]) r.captureMix(dt, kh, [[child.cloud, null, 3]], true)
+    const report = r.finish()
+    const change = 3 * 3 * 120 * slope / (child.grid.dx * parent.grid.dx)
+    expect(parent.cloud[west]).toBe(Math.fround(initial + change))
+    expect(parent.cloud[east]).toBe(Math.fround(initial - change))
+    expect(parent.cloud[west - parent.grid.layer]).toBe(initial)
+    expect(report.clippedKg).toBe(0)
+    expect(report.mixingRequestedKg).toBeCloseTo(0, 8)
+    expect(report.requestedAbsKg).toBeGreaterThan(0)
+
+    // Opposing advection cancels diffusion even when the receiving cells start empty.
+    parent.cloud.fill(0)
+    r.begin()
+    r.captureMix(3, kh, [[child.cloud, null, 3]], true)
+    r.capture({ horizontalScalarFlux: (_a, _x, _y, z, axis) =>
+      z === k && axis === 0 ? child.env.rho[k] * 3 * 120 * slope / child.grid.dx : 0 }, 3, [child.cloud], true)
+    expect(r.finish().requestedAbsKg).toBeLessThan(1e-8)
+  })
+
+  it('requires the water register and observes mixing during a coupled step', () => {
+    const { parent, child } = models()
+    expect(() => new CoupledNest(parent, child, { ...options, mixReflux: true })).toThrow(/requires water reflux/)
+    const nest = new CoupledNest(parent, child, { ...options, waterReflux: true, mixReflux: true })
+    child.fixedViscosity = 120
+    child.q[3 + 8 * child.grid.nx + child.grid.layer] += .001
+    nest.step(3, 2)
+    expect(Math.abs(nest.lastReflux!.mixingRequestedKg)).toBeGreaterThan(0)
+    expect(nest.lastReflux!.cumulativeMixingRequestedKg).toBe(nest.lastReflux!.mixingRequestedKg)
+  })
+
   it.each([[0, false], [0.25, false], [0, true], [0.25, true]] as const)(
     'runs a real CPU step with feedback=%s and waterReflux=%s', (feedback, waterReflux) => {
       const { parent, child } = models()

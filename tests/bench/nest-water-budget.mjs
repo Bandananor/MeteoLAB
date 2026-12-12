@@ -1,4 +1,4 @@
-// Node 24: node tests/bench/nest-water-budget.mjs <v9 snapshot> <on|off> <seconds> [new JSONL path]
+// Node 24: node tests/bench/nest-water-budget.mjs <v9 snapshot> <on|off> <seconds> [new JSONL path] [--mix-reflux]
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
@@ -74,7 +74,8 @@ for (const name of [...STATE_FIELDS, ...STATE_COLUMNS]) {
     field[k * pg.layer + y * pg.nx + x] = copy[k * pg.layer + ((y + sy) % pg.ny) * pg.nx + (x + sx) % pg.nx]
   }
 }
-const nest = new CoupledNest(p, f, { offsetX: 4800, offsetY: 3600, boundaryCells: 6, feedback: 0.25, waterReflux: mode === 'on' })
+const mixReflux = process.argv.includes('--mix-reflux')
+const nest = new CoupledNest(p, f, { offsetX: 4800, offsetY: 3600, boundaryCells: 6, feedback: 0.25, waterReflux: mode === 'on', mixReflux })
 const b = refluxBox(nest.geometry, fg)
 const parentArea = new Float64Array(pg.layer).fill(pg.dx * pg.dy)
 for (let j = b.j0; j <= b.j1; j++) for (let i = b.i0; i <= b.i1; i++) {
@@ -133,7 +134,7 @@ const hash = createHash('sha256')
 for (const m of [p, f]) for (const name of [...STATE_FIELDS, ...STATE_COLUMNS]) {
   hash.update(new Uint8Array(m[name].buffer, m[name].byteOffset, m[name].byteLength))
 }
-report({ mode, start: p.time, duration, geometry: header.geometry, shift: [sx, sy],
+report({ mode, mixReflux, start: p.time, duration, geometry: header.geometry, shift: [sx, sy],
   snapshotSha256: createHash('sha256').update(bytes).digest('hex'), initialSha256: hash.digest('hex'), initialP, initialF })
 const audit = process.argv.includes('--audit')
 const clips = new Map()
