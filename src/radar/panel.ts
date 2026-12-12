@@ -1,9 +1,9 @@
+import { RadarScan as PPI, ExtendedScan as ExtendedPPI, RadarMap, comparisonGrid, cursorIndex, profileBins, scanSize, strongest } from './radar-map'
 import { MapViewport } from '../map-viewport'
 import { L } from '../i18n'
-import { PPI as ExtendedPPI } from '../core/iram-ppi'
 import { RADARS as EXTENDED_RADARS } from '../core/iram-radars'
 import { configureExtraProducts, EXTRA_HELP, EXTRA_PRODUCTS, extraValues, isExtraProduct, type ExtraProduct } from './extra-products'
-import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_STRENGTH, type MesoStrength, MesocycloneDetector, fold, PHENOMENA, type PhenomenaLevels, PPI, RADARS, type RadarId, type RadarProduct, type VadWind, ECHO_KINDS, EchoTracker, ORG, STRATIFORM_KINDS, type TrackedEcho, TDA_LOW_DV, TDA_MAX_DV } from '../core'
+import { type AtmosphereModel, type Circulation, DBZ_FLOOR, DUAL_MIN_DBZ, MESO_STRENGTH, type MesoStrength, MesocycloneDetector, fold, PHENOMENA, type PhenomenaLevels, RADARS, type RadarId, type RadarProduct, type VadWind, ECHO_KINDS, EchoTracker, ORG, STRATIFORM_KINDS, type TrackedEcho, TDA_LOW_DV, TDA_MAX_DV } from '../core'
 import { help, instrumentPalette, instrumentScreen, press, readings, section } from '../instrument'
 import { download } from '../share'
 import { MONO } from '../theme'
@@ -18,8 +18,6 @@ const PHEN_RGBA = new Map(PHENOMENA.map(p => [p.code, p.color === 'transparent' 
 /** What the vertical section shows. */
 type XsField = 'Z' | 'V' | 'SRV' | 'ZDR' | 'RHO' | 'KDP'
 type Point = { x: number; y: number }
-/** Raster resolution of the scan, m per pixel: half a range gate, so the radial bins' edges fall on pixel edges. */
-const PIXEL = 125
 /** The chosen radar profile, kept in this browser. */
 const CRITERIA_STORE = 'meteolab-radar-criteria'
 const RADAR_STORE = 'meteolab-radar-type', ATTENUATION_STORE = 'meteolab-radar-attenuation', MIE_STORE = 'meteolab-radar-mie', CLUTTER_STORE = 'meteolab-radar-clutter', FILTER_STORE = 'meteolab-radar-filter'
@@ -127,7 +125,7 @@ const fmt = (v: number, digits: number) => (v > 0 && digits === 0 && v % 1 === 0
 export class RadarPanel {
   private readonly viewport = new MapViewport()
   readonly root: HTMLDivElement; private readonly canvas: HTMLCanvasElement; private readonly ctx: CanvasRenderingContext2D
-  private readonly raster: HTMLCanvasElement; private readonly rasterCtx: CanvasRenderingContext2D
+  private readonly radarMap = new RadarMap()
   private extendedPpi: ExtendedPPI | null = null
   private ppi: PPI | null = null; private image: ImageData | null = null
   private lastTime = -1; private lastDraw = 0; private lastComposite = 0; private hover: Point | null = null
@@ -220,7 +218,6 @@ export class RadarPanel {
       <div class="modal__actions"><button class="btn btn--quiet" value="cancel">${L('Отмена', 'Cancel')}</button><button class="btn btn--primary" value="save">${L('Сохранить', 'Save')}</button></div>
     </form></dialog>`)
     this.canvas = this.root.querySelector('canvas')!; this.ctx = this.canvas.getContext('2d')!
-    this.raster = document.createElement('canvas'); this.rasterCtx = this.raster.getContext('2d')!
     this.xsRaster = document.createElement('canvas'); this.xsCtx = this.xsRaster.getContext('2d')!
     const $ = <T extends Element = HTMLElement>(s: string) => this.root.querySelector<T>(s)!
     const comparison = new RadarComparison(this.root, () => {
@@ -228,7 +225,7 @@ export class RadarPanel {
       if (!ppi) return null
       ppi.sample()
       const { width, depth } = ppi.model.grid
-      return { values: ppi.dbz.slice(), columns: ppi.w, rows: ppi.h, width, depth, tilt: ppi.tilt,
+      return { ...comparisonGrid(ppi), width, depth, tilt: ppi.tilt,
         time: ppi.model.time, radar: RADARS[this.radar].name, palette: this.palettes.chosen('Z') }
     })
     $('#radarCompare').addEventListener('click', () => comparison.show())
@@ -344,16 +341,11 @@ export class RadarPanel {
 
   attach(model: AtmosphereModel, stormMotion: readonly [number, number]) {
     this.motion = stormMotion
-    const { width, depth } = model.grid, old = this.ppi
-    this.extendedPpi = null
-    this.ppi = new PPI(model, Math.round(width / PIXEL), Math.round(depth / PIXEL))
-    if (old) { this.ppi.site = old.site; this.ppi.tilt = old.tilt }
-    this.ppi.setProfile(RADARS[this.radar]); this.ppi.attenuate = this.attenuate; this.ppi.mie = this.mie; this.ppi.clutter = this.clutter; this.ppi.filtered = this.filtered
+    const { width, depth } = model.grid
     // A section line kept from a larger domain does not fit this one.
     const inside = (p: Point | null) => !!p && p.x >= 0 && p.y >= 0 && p.x <= width && p.y <= depth
     if (!inside(this.xs.a) || !inside(this.xs.b)) { this.xs.a = this.xs.b = null; this.cut = null }
-    this.applyBins()
-    this.raster.width = this.ppi.w; this.raster.height = this.ppi.h; this.image = this.rasterCtx.createImageData(this.ppi.w, this.ppi.h)
+    this.applyBins(model)
     this.lastTime = -1; this.lastComposite = 0; this.scanTime = -1; this.detector = new MesocycloneDetector(); this.detections = []; this.vad = []; this.echoTracker = new EchoTracker(); this.echoes = []; this.markTilt(); this.markSection()
   }
 
@@ -462,9 +454,7 @@ export class RadarPanel {
     const ppi = this.ppi
     if (!ppi) return
     ppi.composite()
-    let best = 0
-    for (let i = 1; i < ppi.compositeDbz.length; i++) if (ppi.compositeDbz[i] > ppi.compositeDbz[best]) best = i
-    this.radialThrough(ppi.compositeDbz[best] > DBZ_FLOOR + 1 ? ppi.ground(best % ppi.w, Math.floor(best / ppi.w)) : { x: ppi.site.x + 1000, y: ppi.site.y })
+    this.radialThrough(strongest(ppi))
   }
 
   private saveSection() { try { localStorage.setItem(XS_STORE, JSON.stringify(this.xs)) } catch { /* not kept */ } }
@@ -538,11 +528,24 @@ export class RadarPanel {
   }
 
   /** The radial bins of the chosen beam width (or smooth pixels) on the scan. */
-  private applyBins() {
-    if (!this.ppi) return
-    const p = RADARS[this.radar]
-    const gate = this.product === 'V' || this.product === 'SRV' ? p.velocityGate ?? p.gate : p.gate
-    this.ppi.bins = this.grid.beam ? { gate: Math.max(gate, PIXEL), beam: p.step } : null; this.ppi.layout(); this.lastComposite = 0
+  private applyBins(model = this.ppi?.model) {
+    if (!model) return
+    const p = RADARS[this.radar], old = this.ppi
+    const bins = this.grid.beam ? profileBins(p, this.product) : null
+    const { w, h } = scanSize(model.grid, bins, Math.max(p.range, p.velocityRange))
+    if (!old || old.model !== model || old.w !== w || old.h !== h) {
+      const scan = new PPI(model, w, h)
+      if (old) { scan.site = old.site; scan.tilt = old.tilt }
+      scan.setProfile(p)
+      scan.attenuate = this.attenuate; scan.mie = this.mie; scan.clutter = this.clutter; scan.filtered = this.filtered
+      this.ppi = scan
+      this.image = this.ctx.createImageData(w, h)
+      this.extendedPpi = null
+    }
+    const scan = this.ppi!
+    scan.bins = bins
+    scan.layout()
+    this.lastComposite = 0
   }
 
   private showGrid() {
@@ -605,12 +608,12 @@ export class RadarPanel {
     if (this.product === 'MAP') {
       const data = this.image.data, codes = this.ppi.codes
       for (let i = 0; i < codes.length; i++) data.set(PHEN_RGBA.get(codes[i]) ?? [0, 0, 0, 0], i * 4)
-      this.rasterCtx.putImageData(this.image, 0, 0); return
+      this.radarMap.invalidate(); return
     }
     const values = this.values()
     if (!values) return
     this.colour(values, this.kind(), this.image.data, i => i * 4)
-    this.rasterCtx.putImageData(this.image, 0, 0)
+    this.radarMap.invalidate()
   }
 
   /** The section raster: points across, rows from the top of the section down. */
@@ -775,7 +778,7 @@ export class RadarPanel {
   /** Screen rectangle of the domain inside the map's part of the canvas (aspect kept). */
   private frame() {
     const ppi = this.ppi!, l = this.layout(), a = l.map, pad = l.sec ? 24 : 40
-    return this.viewport.frame(a, ppi.w, ppi.h, pad)
+    return this.viewport.frame(a, ppi.model.grid.width, ppi.model.grid.depth, pad)
   }
 
   /** The ground point under the pointer (null off the map; with `clamp`, the nearest point of the map). */
@@ -784,16 +787,16 @@ export class RadarPanel {
     const f = this.frame(), r = this.canvas.getBoundingClientRect()
     if (!clamp && !this.viewport.contains({ x: e.clientX - r.left, y: e.clientY - r.top })) return null
     let px = (e.clientX - r.left - f.x) / f.scale, py = (e.clientY - r.top - f.y) / f.scale
-    if (clamp) { px = Math.min(this.ppi.w, Math.max(0, px)); py = Math.min(this.ppi.h, Math.max(0, py)) }
-    else if (px < 0 || py < 0 || px >= this.ppi.w || py >= this.ppi.h) return null
     const { width, depth } = this.ppi.model.grid
-    return { x: px / this.ppi.w * width, y: depth - py / this.ppi.h * depth }
+    if (clamp) { px = Math.min(width, Math.max(0, px)); py = Math.min(depth, Math.max(0, py)) }
+    else if (px < 0 || py < 0 || px >= width || py >= depth) return null
+    return { x: px, y: depth - py }
   }
 
   /** The screen position (CSS pixels in the canvas) of a ground point. */
   private toScreen(p: Point) {
-    const ppi = this.ppi!, f = this.frame(), { width, depth } = ppi.model.grid
-    return [f.x + p.x / width * ppi.w * f.scale, f.y + (depth - p.y) / depth * ppi.h * f.scale] as const
+    const f = this.frame()
+    return [f.x + p.x * f.scale, f.y + (this.ppi!.model.grid.depth - p.y) * f.scale] as const
   }
 
   /** The end of the shown line under a pointer (client coordinates), if any. */
@@ -853,9 +856,9 @@ export class RadarPanel {
   /** The map: the product, the grid, the section's line with its ends, the detections. */
   private drawMap() {
     const ppi = this.ppi!, { width } = ppi.model.grid, f = this.frame(), ctx = this.ctx
-    const pal = instrumentPalette(this.root), box = { x: f.x, y: f.y, w: ppi.w * f.scale, h: ppi.h * f.scale }
+    const pal = instrumentPalette(this.root), box = { x: f.x, y: f.y, w: width * f.scale, h: ppi.model.grid.depth * f.scale }
     ctx.fillStyle = pal.bar; ctx.fillRect(box.x, box.y, box.w, box.h)
-    ctx.imageSmoothingEnabled = false; ctx.drawImage(this.raster, box.x, box.y, box.w, box.h)
+    this.radarMap.draw(ctx, ppi, this.image!, box)
     ctx.save(); ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip()
     const [sx, sy] = this.toScreen(ppi.site), kmPx = box.w / (width / 1000)
     this.drawGrid(sx, sy, kmPx, box)
@@ -1017,8 +1020,8 @@ export class RadarPanel {
     }
     const values = this.values()
     if (!this.hover || !values) { out.innerHTML = readings([[L('курсор', 'cursor'), L('вне экрана', 'off the screen')]]); return }
-    const { width, depth } = ppi.model.grid
-    const b = ppi.beamAt(this.hover.x, this.hover.y), px = Math.min(ppi.w - 1, Math.floor(this.hover.x / width * ppi.w)), py = Math.min(ppi.h - 1, Math.floor((depth - this.hover.y) / depth * ppi.h)), i = px + py * ppi.w
+    const b = ppi.beamAt(this.hover.x, this.hover.y), i = cursorIndex(ppi, this.hover)
+    if (i < 0) { out.innerHTML = readings([[L('курсор', 'cursor'), L('вне дальности', 'out of range')]]); return }
     const kind = this.kind(), volume = VOLUME.includes(this.product)
     const name = isExtraProduct(kind) ? KINDS[kind].label
       : { Z: L('Отражаемость', 'Reflectivity'), V: L('Скорость', 'Velocity'), ZDR: 'ZDR', RHO: 'ρhv', KDP: 'KDP', VIL: 'VIL', ET: L('Высота эха', 'Echo top'), MESH: 'MESH', R: L('Интенсивность', 'Rain rate') }[kind]
