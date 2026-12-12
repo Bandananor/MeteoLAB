@@ -5,7 +5,7 @@ import { DBZ_FLOOR, momentsAt, reflectivity, reflectivityFallSpeed } from './rad
 import { RADARS, type RadarProfile } from './iram-radars'
 import { phenomenon, phenomenonGimet, RD_CRITERIA } from './phenomena'
 import { specificAttenuation } from './attenuation'
-import { clutterAt, noiseFloor } from './clutter'
+import { groundClutter, noiseFloor, terrainAt } from './clutter'
 
 /** Elevation angles of a NEXRAD volume scan (VCP 12/212), degrees: the WSR-88D profile's. */
 export const RADAR_TILTS = RADARS.wsr88d.tilts
@@ -205,10 +205,13 @@ export class PPI {
 
   /** Recomputes the beam's ground track after the site or the bins changed (the per-tilt levels are recomputed on demand). */
   layout() {
-    const { dx, dy } = this.model.grid
+    const { grid, terrainHeight } = this.model, { dx, dy } = grid
+    const elevation = terrainHeight ? terrainAt(terrainHeight, grid, this.site.x, this.site.y) : 0
+    const relief = this.relief = terrainHeight ? this.relief ?? new Float32Array(this.range.length) : null
     this.levels.clear()
     for (let py = 0, i = 0; py < this.h; py++) for (let px = 0; px < this.w; px++, i++) {
       const g = this.samplePoint(px, py), ex = g.x - this.site.x, ny = g.y - this.site.y, range = Math.hypot(ex, ny)
+      if (relief && terrainHeight) relief[i] = terrainAt(terrainHeight, grid, g.x, g.y) - elevation
       this.gx[i] = g.x / dx; this.gy[i] = g.y / dy; this.range[i] = range
       this.sinAz[i] = range > 0 ? ex / range : 0; this.cosAz[i] = range > 0 ? ny / range : 0
     }
@@ -334,9 +337,11 @@ export class PPI {
     return [...bands.values()].sort((p, q) => p.height - q.height)
   }
 
-  /** Ground clutter (clutter.ts) at pixel i's range and azimuth for `tilt`. */
+  private relief: Float32Array | null = null
+
   private clutterOf(i: number, tilt: number) {
-    return clutterAt(this.range[i], Math.atan2(this.sinAz[i], this.cosAz[i]) * 180 / Math.PI, tilt, this.profile.beam, this.filtered)
+    const { dx, dy } = this.model.grid
+    return groundClutter(this.gx[i] * dx, this.gy[i] * dy, this.relief?.[i] ?? 0, this.range[i], tilt, this.profile.beam, this.filtered)
   }
 
   /** Index into pathAttenuation()'s arrays of pixel i (its range and azimuth). */
