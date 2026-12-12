@@ -1,4 +1,4 @@
-// Node 24: node tests/bench/nest-water-budget.mjs <v9 snapshot> <on|off> <seconds> [new JSONL path] [--mix-reflux]
+// Node 24: node tests/bench/nest-water-budget.mjs <v9 snapshot> <on|off> <seconds> [new JSONL path] [--mix-reflux] [--cloud-limiter]
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
@@ -74,8 +74,9 @@ for (const name of [...STATE_FIELDS, ...STATE_COLUMNS]) {
     field[k * pg.layer + y * pg.nx + x] = copy[k * pg.layer + ((y + sy) % pg.ny) * pg.nx + (x + sx) % pg.nx]
   }
 }
+const cloudLimiter = process.argv.includes('--cloud-limiter')
 const mixReflux = process.argv.includes('--mix-reflux')
-const nest = new CoupledNest(p, f, { offsetX: 4800, offsetY: 3600, boundaryCells: 6, feedback: 0.25, waterReflux: mode === 'on', mixReflux })
+const nest = new CoupledNest(p, f, { offsetX: 4800, offsetY: 3600, boundaryCells: 6, feedback: 0.25, waterReflux: mode === 'on', mixReflux, cloudLimiter })
 const b = refluxBox(nest.geometry, fg)
 const parentArea = new Float64Array(pg.layer).fill(pg.dx * pg.dy)
 for (let j = b.j0; j <= b.j1; j++) for (let i = b.i0; i <= b.i1; i++) {
@@ -116,6 +117,23 @@ function budgets(m, weights) {
     ...(m === f ? { peakW, condensateKgM2: condensed / ((g.nx - 12) * (g.ny - 12) * all) } : {}) }
 }
 
+// Cloud liquid over exactly the fine area used by the composite water budget.
+function cloudProfile() {
+  const levelsKg = new Float64Array(fg.nz)
+  const columns = new Float64Array(fg.layer)
+  for (let k = 0; k < fg.nz; k++) {
+    const densityDepth = f.env.rho[k] * fg.hz[k]
+    for (let i = 0; i < fg.layer; i++) {
+      const path = f.cloud[i + k * fg.layer] * densityDepth
+      columns[i] += path
+      levelsKg[k] += path * fineArea[i]
+    }
+  }
+  let cloudyAreaM2 = 0
+  for (let i = 0; i < fg.layer; i++) if (columns[i] >= .01) cloudyAreaM2 += fineArea[i]
+  return { levelsKg: [...levelsKg], cloudyAreaM2 }
+}
+
 function verify(m, label, elapsed) {
   for (const name of [...water, 'u', 'v', 'w', 'theta', 'precipitation']) {
     const field = m[name]
@@ -134,7 +152,7 @@ const hash = createHash('sha256')
 for (const m of [p, f]) for (const name of [...STATE_FIELDS, ...STATE_COLUMNS]) {
   hash.update(new Uint8Array(m[name].buffer, m[name].byteOffset, m[name].byteLength))
 }
-report({ mode, mixReflux, start: p.time, duration, geometry: header.geometry, shift: [sx, sy],
+report({ mode, mixReflux, cloudLimiter, start: p.time, duration, geometry: header.geometry, shift: [sx, sy],
   snapshotSha256: createHash('sha256').update(bytes).digest('hex'), initialSha256: hash.digest('hex'), initialP, initialF })
 const audit = process.argv.includes('--audit')
 const clips = new Map()
@@ -165,7 +183,7 @@ for (let elapsed = DT; elapsed <= duration; elapsed += DT) {
   const precipDeltaKg = a.precipitation - initialP.precipitation + (c.precipitation - initialF.precipitation)
   report({
     ...(audit ? { clips: [...clips.values()] } : {}),
-    mode, elapsed, airDeltaKg, precipDeltaKg, residualKg: airDeltaKg + precipDeltaKg,
+    cloudProfile: cloudProfile(), mode, elapsed, airDeltaKg, precipDeltaKg, residualKg: airDeltaKg + precipDeltaKg,
     parentResidualKg: a.fullAir - initialP.fullAir + (a.fullPrecipitation - initialP.fullPrecipitation),
     peakW: c.peakW, condensateKgM2: c.condensateKgM2, reflux: nest.lastReflux,
     ms: performance.now() - t0, rssMiB: process.memoryUsage.rss() / 2 ** 20,

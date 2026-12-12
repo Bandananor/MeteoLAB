@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { SUMMER_DAY } from '../src/core/fixtures'
 import { createGrid } from '../src/core/grid'
 import { AtmosphereModel } from '../src/core/model'
-import { validateNestGeometry } from '../src/core/nest-geometry'
+import { refluxBox, validateNestGeometry } from '../src/core/nest-geometry'
 import { WaterReflux } from '../src/core/nest-reflux'
 import { CoupledNest } from '../src/core/research-nesting'
 
@@ -122,6 +122,73 @@ describe('water reflux at a fixed interface', () => {
     nest.step(3, 2)
     expect(Math.abs(nest.lastReflux!.mixingRequestedKg)).toBeGreaterThan(0)
     expect(nest.lastReflux!.cumulativeMixingRequestedKg).toBe(nest.lastReflux!.mixingRequestedKg)
+  })
+
+  it.each([[2, 2], [3, 3], [2, 3], [6, 6]])(
+    'shares one fine cloud budget at the southwest corner for refinement %i × %i', (rx, ry) => {
+      const { parent } = models()
+      const child = new AtmosphereModel(config, createGrid({
+        nx: 12 * rx, ny: 12 * ry, nz: 6, height: 3000, width: 7200, depth: 7200,
+      }))
+      const geometry = validateNestGeometry(parent.grid, child.grid, options)
+      const { i0, j0 } = refluxBox(geometry, child.grid)
+      const r = new WaterReflux(parent, child, geometry, true)
+      parent.cloud.fill(0)
+      child.cloud.fill(0)
+      const k = 2, { nx, layer, dx, dy, hz } = child.grid
+      const edge = Math.ceil((i0 - .5) * rx) + nx * Math.ceil((j0 - .5) * ry)
+      const i = edge + k * layer
+      const q = Math.fround(.001)
+      child.cloud[i] = child.cloud[i + layer] = child.cloud[i - 1] = q
+      child.ice[i] = q
+      const area = dx * dy * (rx % 2 ? 1 : .5) * (ry % 2 ? 1 : .5)
+      const mass = area * hz[k] * child.env.rho[k]
+      // Both west and south require more liquid than the shared corner can supply.
+      r.begin()
+      r.capture({ horizontalScalarFlux: (_a, _x, _y, z) => z === k ? 1 : 0 }, 3, [child.cloud], true)
+      const report = r.finish()
+      expect(child.cloud[i]).toBe(Math.fround(q * .95))
+      expect(child.cloud[i - 1]).toBe(q)
+      expect(child.cloud[i + layer]).toBe(q)
+      expect(child.ice[i]).toBe(q)
+      expect(report.recoveredKg).toBeCloseTo((q - child.cloud[i]) * mass, 7)
+      expect(report.cloudClippedKg).toBeGreaterThan(report.recoveredKg)
+      expect(report.remainingKg).toBeCloseTo(report.clippedKg - report.recoveredKg, 7)
+      const covered = geometry.parentI + i0 + (geometry.parentJ + j0) * parent.grid.nx + k * parent.grid.layer
+      expect(parent.cloud[covered]).toBe(Math.fround(child.cloud[i] * area / (600 * 600)))
+      r.begin()
+      const next = r.finish()
+      expect(next.recoveredKg).toBe(0)
+      expect(next.cumulativeRecoveredKg).toBe(report.recoveredKg)
+      expect(next.cumulativeRemainingKg).toBe(report.remainingKg)
+    },
+  )
+
+  it('debits only the available deficit and leaves the default fine field unchanged', () => {
+    for (const enabled of [false, true]) {
+      const { parent, child } = models()
+      const geometry = validateNestGeometry(parent.grid, child.grid, options)
+      const r = new WaterReflux(parent, child, geometry, enabled)
+      parent.cloud.fill(0)
+      child.cloud.fill(.001)
+      const old = child.cloud[0]
+      r.begin()
+      r.capture({ horizontalScalarFlux: (_a, _x, _y, k, axis) => k === 2 && axis === 0 ? .0001 : 0 }, 3, [child.cloud], true)
+      const report = r.finish()
+      expect(report.cloudClippedKg).toBeGreaterThan(0)
+      if (enabled) {
+        expect(report.recoveredKg / report.cloudClippedKg).toBeCloseTo(1, 3)
+        expect(Math.min(...child.cloud)).toBeGreaterThan(old * .95)
+      } else {
+        expect(report.recoveredKg).toBe(0)
+        expect(child.cloud.every(v => v === old)).toBe(true)
+      }
+    }
+  })
+
+  it('rejects cloud recovery without mixing reflux', () => {
+    const { parent, child } = models()
+    expect(() => new CoupledNest(parent, child, { ...options, waterReflux: true, cloudLimiter: true })).toThrow(/requires mixing reflux/)
   })
 
   it.each([[0, false], [0.25, false], [0, true], [0.25, true]] as const)(

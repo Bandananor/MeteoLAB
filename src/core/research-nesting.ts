@@ -7,6 +7,8 @@ export interface CoupledNestOptions extends NestGeometryOptions {
   waterReflux?: boolean
   /** Include horizontal turbulent diffusion in the same limited flux correction. */
   mixReflux?: boolean
+  /** Experimental: compensate cloud water deficits from the fine side of the interface. */
+  cloudLimiter?: boolean
 }
 
 const NONNEGATIVE_FIELDS = [
@@ -63,8 +65,9 @@ export class CoupledNest {
     if (!Number.isFinite(parent.time)) throw new Error('Invalid parent clock')
     this.feedback = options.feedback ?? 0.25
     if (options.mixReflux && !options.waterReflux) throw new Error('Mixing reflux requires water reflux')
+    if (options.cloudLimiter && !options.mixReflux) throw new Error('Cloud limiter requires mixing reflux')
     if (options.waterReflux) {
-      const reflux = new WaterReflux(parent, child, this.geometry)
+      const reflux = new WaterReflux(parent, child, this.geometry, options.cloudLimiter)
       this.reflux = reflux
       this.observeParent = (flux, dt, fields) => reflux.capture(flux, dt, fields, false)
       this.observeChild = (flux, dt, fields) => reflux.capture(flux, dt, fields, true)

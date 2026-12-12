@@ -21,6 +21,8 @@ const MOMENTS = {
 
 export const REFLUX_OWNED_FIELDS: ReadonlySet<string> = new Set([...WATER_FIELDS, ...Object.values(MOMENTS).flat()])
 
+interface CloudStock { mass: number; free: number; demand: number; factor: number }
+
 interface Face {
   axis: 0 | 1
   sign: -1 | 1
@@ -42,11 +44,14 @@ export class WaterReflux {
   private readonly yWeights
   private readonly coarseKg: Float64Array
   private readonly fineKg: Float64Array
+  private readonly donors?: ReturnType<WaterReflux['donorMap']>
+  private cumulativeRecoveredKg = 0
+  private cumulativeCloudClippedKg = 0
   private mixingKg = 0
   private cumulativeMixingKg = 0
   private totals = { requestedAbsKg: 0, clippedKg: 0, roundoffAbsKg: 0 }
 
-  constructor(parent: AtmosphereModel, child: AtmosphereModel, geometry: NestGeometry) {
+  constructor(parent: AtmosphereModel, child: AtmosphereModel, geometry: NestGeometry, cloudLimiter = false) {
     this.parent = parent
     this.child = child
     const { ratioX: rx, ratioY: ry, parentI, parentJ } = geometry
@@ -74,6 +79,7 @@ export class WaterReflux {
         { axis: 1, sign: 1, x, y: top, outside: x + (top + 1) * nx, fineNormal: (j1 + 0.5) * ry - 0.5, fineAlong: i * rx },
       )
     }
+    if (cloudLimiter) this.donors = this.donorMap(rx, ry)
     this.coarseKg = new Float64Array(WATER_FIELDS.length * this.faces.length * parent.grid.nz)
     this.fineKg = new Float64Array(this.coarseKg.length)
   }
@@ -137,9 +143,95 @@ export class WaterReflux {
     return total
   }
 
+  /** Each face can draw only from the adjacent covered parent footprint. The shared
+   * capacity of a fine cell counts just its part inside the composite domain. */
+  private donorMap(rx: number, ry: number) {
+    const { nx, layer } = this.child.grid
+    const coverage = new Float64Array(layer)
+    for (const cell of this.cells) for (const y of this.yWeights) for (const x of this.xWeights) {
+      coverage[cell.child + y.offset * nx + x.offset] += x.weight * y.weight
+    }
+    return this.faces.map(({ axis, sign, fineNormal, fineAlong }) => {
+      const normal = axis === 0 ? this.xWeights : this.yWeights
+      const along = axis === 0 ? this.yWeights : this.xWeights
+      const centre = fineNormal + .5 - sign * (axis === 0 ? rx : ry) / 2
+      const donors = []
+      for (const u of along) for (const v of normal) {
+        const a = fineAlong + u.offset, n = centre - sign * v.offset
+        const i = axis === 0 ? n + a * nx : a + n * nx
+        donors.push({ i, fraction: coverage[i], share: u.weight * v.weight / coverage[i] })
+      }
+      return donors
+    })
+  }
+
+  /** Allocate before restriction. All requests at one level compete simultaneously,
+   * including perpendicular faces at corners. Never borrow from other phases. */
+  private recoverCloud() {
+    const donors = this.donors
+    if (!donors) return 0
+    const { parent, child } = this, pg = parent.grid, fg = child.grid
+    const cap = .05, cloudSlot = WATER_FIELDS.indexOf('cloud') * this.faces.length
+    let recovered = 0
+    for (let k = 0; k < pg.nz; k++) {
+      const pool = new Map<number, CloudStock>()
+      const requests = []
+      for (const [e, face] of this.faces.entries()) {
+        const slot = (cloudSlot + e) * pg.nz + k
+        const available = parent.cloud[face.outside + k * pg.layer] * pg.dx * pg.dy * pg.hz[k] * parent.env.rho[k]
+        const need = -available - (this.fineKg[slot] - this.coarseKg[slot])
+        if (need <= 1e-8) continue
+        const links = []
+        for (const { i, fraction, share } of donors[e]) {
+          const j = i + k * fg.layer
+          const mass = child.cloud[j] * child.env.rho[k] * fg.hz[k] * (fg.dx * fg.dy * fraction)
+          if (mass <= 0) continue
+          let cell = pool.get(j)
+          if (!cell) {
+            cell = { mass, free: mass * cap, demand: 0, factor: 1 }
+            pool.set(j, cell)
+          }
+          links.push({ cell, left: mass * share * cap, ask: 0 })
+        }
+        if (links.length) requests.push({ need, links })
+      }
+      if (!requests.length) continue
+      // Redistribute shortfalls from shared cells only while there is capacity.
+      for (let pass = 0; pass < 30; pass++) {
+        for (const cell of pool.values()) cell.demand = 0
+        for (const r of requests) {
+          const stock = r.links.reduce((s, l) => s + Math.min(l.left, l.cell.free), 0)
+          const rate = stock > 0 ? Math.min(1, Math.max(0, r.need) / stock) : 0
+          for (const l of r.links) {
+            l.ask = rate * Math.min(l.left, l.cell.free)
+            l.cell.demand += l.ask
+          }
+        }
+        for (const c of pool.values()) c.factor = c.demand > c.free ? c.free / c.demand : 1
+        let amount = 0
+        for (const r of requests) for (const l of r.links) {
+          const take = l.ask * l.cell.factor
+          l.cell.free = Math.max(0, l.cell.free - take)
+          l.left = Math.max(0, l.left - take)
+          r.need -= take
+          amount += take
+        }
+        if (amount < 1e-8) break
+      }
+      for (const [j, cell] of pool) {
+        const old = child.cloud[j], rate = (cell.mass * cap - cell.free) / cell.mass
+        child.cloud[j] = old * (1 - rate)
+        recovered += cell.mass * (1 - child.cloud[j] / old)
+      }
+    }
+    return recovered
+  }
+
   finish(onClip?: (event: RefluxClip) => void) {
     const { parent, child } = this
     const { dx, dy, hz, nz, layer } = parent.grid
+    const recoveredKg = this.recoverCloud()
+    let cloudClippedKg = 0
     let requestedKg = 0, requestedAbsKg = 0, appliedKg = 0, clippedKg = 0, roundoffKg = 0, roundoffAbsKg = 0
     for (const [s, name] of WATER_FIELDS.entries()) {
       const coarse = parent[name], fine = child[name], moments = MOMENTS[name]
@@ -166,6 +258,7 @@ export class WaterReflux {
         requestedAbsKg += Math.abs(delta)
         appliedKg += (stored - old) * mass
         clippedKg += (limited - wanted) * mass
+        if (name === 'cloud') cloudClippedKg += (limited - wanted) * mass
         if (wanted < 0 && onClip) onClip({
           field: name, axis: face.axis, sign: face.sign, outside: face.outside, level: k,
           fineKg: this.fineKg[slot], coarseKg: this.coarseKg[slot], availableKg: old * mass,
@@ -176,11 +269,17 @@ export class WaterReflux {
         if (old > 0) for (const moment of moments) parent[moment][i] *= stored / old
       }
     }
+    this.cumulativeRecoveredKg += recoveredKg
+    this.cumulativeCloudClippedKg += cloudClippedKg
     this.cumulativeMixingKg += this.mixingKg
     this.totals.requestedAbsKg += requestedAbsKg
     this.totals.clippedKg += clippedKg
     this.totals.roundoffAbsKg += roundoffAbsKg
     return {
+      // clippedKg and onClip retain the raw parent deficit. Recovery is a separate fine-grid debit.
+      cloudClippedKg, recoveredKg, remainingKg: clippedKg - recoveredKg,
+      cumulativeCloudClippedKg: this.cumulativeCloudClippedKg, cumulativeRecoveredKg: this.cumulativeRecoveredKg,
+      cumulativeRemainingKg: this.totals.clippedKg - this.cumulativeRecoveredKg,
       mixingRequestedKg: this.mixingKg, cumulativeMixingRequestedKg: this.cumulativeMixingKg,
       requestedKg, requestedAbsKg, appliedKg, clippedKg, roundoffKg, roundoffAbsKg,
       cumulativeRequestedAbsKg: this.totals.requestedAbsKg, cumulativeClippedKg: this.totals.clippedKg,
