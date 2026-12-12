@@ -1,17 +1,31 @@
 // Usage: node tools/gpucheck.mjs <Chrome executable> [Chrome flags...]
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'vite'
 
 const [chrome, ...flags] = process.argv.slice(2)
 const rainTiming = process.env.METEOLAB_RAIN_TIMING === '1'
+// METEOLAB_EXCHANGE_SNAPSHOT=<2M snapshot> runs a paired hardware benchmark.
+const snapshot = process.env.METEOLAB_EXCHANGE_SNAPSHOT
+const snapshotId = snapshot ? crypto.randomUUID() : ''
 if (!chrome) throw new Error('Usage: node tools/gpucheck.mjs <Chrome executable> [Chrome flags...]')
 
 function validate(result) {
   if (result.unavailable) throw new Error(`WebGPU unavailable: ${result.unavailable}`)
   if (result.error || result.stepFailed) throw new Error(result.error || result.stepFailed)
+  if (snapshot) {
+    if (!result.exchange?.samples?.length) throw new Error('Missing exchange timings')
+    const { samples, differences } = result.exchange
+    console.log(JSON.stringify(result.exchange))
+    if (samples.length !== 11 || !differences.pressure) throw new Error('Incomplete exchange run')
+    for (const [key, { relative }] of Object.entries(differences)) {
+      const tolerance = key === 'pressure' ? 3e-3 : 5e-3
+      if (!Number.isFinite(relative) || relative > tolerance) throw new Error(key + ' outside full-step tolerance: ' + relative)
+    }
+    return
+  }
   if (rainTiming) {
     if (!result.timings?.length) throw new Error('No hardware timings')
     console.log(result.adapter, JSON.stringify(result.timings))
@@ -57,6 +71,9 @@ const server = await createServer({
   plugins: [{
     name: 'gpucheck-report',
     configureServer({ middlewares }) {
+      if (snapshot) middlewares.use('/' + snapshotId, async (_req, res, next) => {
+        try { res.end(await readFile(snapshot)) } catch (error) { next(error) }
+      })
       middlewares.use('/__gpucheck', async (req, res) => {
         if (req.method !== 'POST') { res.writeHead(405).end(); return }
         try {
@@ -82,8 +99,8 @@ try {
   profile = await mkdtemp(join(tmpdir(), 'stormlab-gpucheck-'))
   const url = `http://127.0.0.1:${port}/tests/bench/gpucheck.html?report=1&minutes=10&steps=1${rainTiming ? '&rainTiming' : ''}`
   browser = spawn(chrome, [
-    '--headless=new', '--enable-unsafe-webgpu', ...(rainTiming ? ['--enable-gpu'] : ['--use-webgpu-adapter=swiftshader']),
-    '--no-first-run', `--user-data-dir=${profile}`, ...flags, url,
+    '--headless=new', '--enable-unsafe-webgpu', ...(rainTiming || snapshot ? ['--enable-gpu'] : ['--use-webgpu-adapter=swiftshader']),
+    '--no-first-run', `--user-data-dir=${profile}`, ...flags, snapshot ? url + '&exchange=' + snapshotId : url,
   ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
   browser.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
   browser.on('error', fail)
