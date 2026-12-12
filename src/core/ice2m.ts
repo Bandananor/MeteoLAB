@@ -129,13 +129,19 @@ function delabk(a: MassShape, b: MassShape, k: number) {
   const g1a = gammaFn((1 + a.nu) / a.mu), g2a = gammaFn((2 + a.nu) / a.mu), g1b = gammaFn((1 + b.nu) / b.mu), g2b = gammaFn((2 + b.nu) / b.mu)
   return 2 * (g1a / g2a) ** BB * gammaFn((1 + BB + a.nu) / a.mu) * (g1b / g2b) ** (BB + k) * gammaFn((1 + BB + k + b.nu) / b.mu) / (g1a * g1b)
 }
-/** The collection factor of collector x (diameter dx) and collected y (dy): da0_x dx² + dab_k dx dy + da_k,y dy² (k 1 mass, 0 number). */
-const coefficients = new Map<string, number>()
-function sweepFactor(x: MassShape, y: MassShape, dx: number, dy: number, k: number) {
-  const key = `${x.nu},${x.mu},${y.nu},${y.mu},${k}`
-  let c = coefficients.get(key)
-  if (c === undefined) { coefficients.set(key + 'a', delbk(x, 0)); coefficients.set(key + 'b', delabk(x, y, k)); coefficients.set(key + 'c', delbk(y, k)); c = 1; coefficients.set(key, c) }
-  return coefficients.get(key + 'a')! * dx * dx + coefficients.get(key + 'b')! * dx * dy + coefficients.get(key + 'c')! * dy * dy
+// Two fixed collector shapes, each with three target/moment combinations.
+function sweepCoefficients(c: IceClass) {
+  const x = DIAMETER(c.alpha)
+  const a = delbk(x, 0)
+  const terms = (y: MassShape, k: 0 | 1) => ({ a, b: delabk(x, y, k), c: delbk(y, k) })
+  return { dropletMass: terms(DROPLETS, 1), exponentialMass: terms(EXPONENTIAL, 1), exponentialNumber: terms(EXPONENTIAL, 0) }
+}
+const GRAUPEL_SWEEP = sweepCoefficients(GRAUPEL_2M)
+const HAIL_SWEEP = sweepCoefficients(HAIL_2M)
+
+/** Collection factor for collector diameter dx and collected diameter dy. */
+function sweepFactor({ a, b, c }: typeof GRAUPEL_SWEEP.dropletMass, dx: number, dy: number) {
+  return a * dx * dx + b * dx * dy + c * dy * dy
 }
 
 /** Thermodynamic properties at T (K), p (Pa), rho (kg/m3), as NSSL takes them. */
@@ -156,11 +162,11 @@ export interface Ice2mFields {
 }
 
 /** A class's state at a node and its derived sizes and speeds. */
-interface Rimer { c: IceClass; q: number; n: number; v: number; rhoX: number; xv: number; dv: number; dn: number; vm: number; a: number; b: number; shape: MassShape }
+interface Rimer { c: IceClass; q: number; n: number; v: number; rhoX: number; xv: number; dv: number; dn: number; vm: number; a: number; b: number }
 function rimerAt(c: IceClass, q: number, n: number, v: number, rho: number): Rimer | null {
   if (!(q > ICE2M_MIN)) return null
   const rhoX = densityOf(c, q, v), nb = boundedIceNumber(c, q, n, v), xv = meanVolumeOf(c, q, nb, rhoX), [a, b] = fallLaw(rhoX), dn = characteristic(c, xv)
-  return { c, q, n: nb, v: v > 0 ? v : q / rhoX, rhoX, xv, dv: Math.cbrt(6 * xv / Math.PI), dn, vm: momentSpeed(c, q, nb, v, rho, 3), a, b, shape: DIAMETER(c.alpha) }
+  return { c, q, n: nb, v: v > 0 ? v : q / rhoX, rhoX, xv, dv: Math.cbrt(6 * xv / Math.PI), dn, vm: momentSpeed(c, q, nb, v, rho, 3), a, b }
 }
 
 /** Ventilation factor of a class (NSSL hwvent). */
@@ -235,30 +241,31 @@ export function ice2mProcesses(f: Ice2mFields, i: number, exner: number, p: numb
   let toHail = 0, toHailN = 0, toHailV = 0, meltLeft = t.tc > 0 ? CP * t.tc / LF : 0
   for (const kind of ['graupel', 'hail'] as const) {
     const graupel = kind === 'graupel', c = graupel ? GRAUPEL_2M : HAIL_2M
+    const sweep = graupel ? GRAUPEL_SWEEP : HAIL_SWEEP
     const qa = graupel ? f.graupel : f.hail, na = graupel ? f.graupelNumber : f.hailNumber, va = graupel ? f.graupelVolume : f.hailVolume
     const r = rimerAt(c, qa[i], na[i], va[i], rho)
     if (!r) { qa[i] = Math.max(0, qa[i]); na[i] = 0; va[i] = 0; continue }
     const nm3 = rho * r.n, vent = ventilation(r, t.fvent, rho)
     // Collection of cloud water (ehw), rain (ehr; hail 1), cloud ice and snow; NSSL's per-step limits.
     let qacw = 0, qacr = 0, cacr = 0, qaci = 0, qacs = 0
-    if (f.cloud[i] > 1e-9 && ehw > 0) qacw = Math.min(.5 * f.cloud[i] / dt, .25 * Math.PI * ehw * nm3 * f.cloud[i] * r.vm * sweepFactor(r.shape, DROPLETS, r.dv, dc, 1))
+    if (f.cloud[i] > 1e-9 && ehw > 0) qacw = Math.min(.5 * f.cloud[i] / dt, .25 * Math.PI * ehw * nm3 * f.cloud[i] * r.vm * sweepFactor(sweep.dropletMass, r.dv, dc))
     const nr = diagnosedIntercept === undefined ? f.rainNumber[i] : oneMomentDropNumber(f.rain[i], rho, diagnosedIntercept)
     if (f.rain[i] > RAIN_MIN && nr > 0) {
       const xvr = rainVolume(f.rain[i], nr), dr = Math.cbrt(6 * xvr / Math.PI), vr = rainSpeeds(f.rain[i], nr, rho)[0]
       const vt = Math.sqrt((r.vm - vr) ** 2 + .04 * r.vm * vr), er = graupel ? Math.min(1, Math.exp(-40e-6 / dr) * Math.exp(-40e-6 / r.dv)) : 1
-      qacr = Math.min(.1 * f.rain[i] / dt, .25 * Math.PI * er * nm3 * f.rain[i] * vt * sweepFactor(r.shape, EXPONENTIAL, r.dv, dr, 1))
+      qacr = Math.min(.1 * f.rain[i] / dt, .25 * Math.PI * er * nm3 * f.rain[i] * vt * sweepFactor(sweep.exponentialMass, r.dv, dr))
       // Drops per kg per second (nr per kg, nm3 per m3).
-      cacr = Math.min(.1 * nr / dt, .25 * Math.PI * er * nm3 * nr * vt * sweepFactor(r.shape, EXPONENTIAL, r.dv, dr, 0))
+      cacr = Math.min(.1 * nr / dt, .25 * Math.PI * er * nm3 * nr * vt * sweepFactor(sweep.exponentialNumber, r.dv, dr))
     }
     if (t.tc < 0) {
       if (f.ice[i] > 1e-12 && f.iceNumber[i] > 0) {
         const di = Math.cbrt(6 * f.ice[i] / (Math.PI * 900 * f.iceNumber[i])), e = graupel ? Math.min(1, .1 * Math.exp(.1 * t.tc)) : .2
-        qaci = Math.min(.1 * f.ice[i] / dt, e * .25 * Math.PI * nm3 * f.ice[i] * r.vm * sweepFactor(r.shape, DROPLETS, r.dv, di, 1))
+        qaci = Math.min(.1 * f.ice[i] / dt, e * .25 * Math.PI * nm3 * f.ice[i] * r.vm * sweepFactor(sweep.dropletMass, r.dv, di))
       }
       if (f.snow[i] > 1e-12) {
         const lambda = (Math.PI * RHO_S * N0S / (rho * f.snow[i])) ** .25, ns = N0S / lambda, ds = Math.cbrt(6 * rho * f.snow[i] / (Math.PI * RHO_S * ns))
         const e = .5 * Math.exp(.09 * t.tc) * (graupel ? Math.min(1, Math.max(0, r.rhoX - 300) / 300) : 1)
-        qacs = Math.min(.1 * f.snow[i] / dt, e * .25 * Math.PI * nm3 * f.snow[i] * r.vm * sweepFactor(r.shape, EXPONENTIAL, r.dv, ds, 1))
+        qacs = Math.min(.1 * f.snow[i] / dt, e * .25 * Math.PI * nm3 * f.snow[i] * r.vm * sweepFactor(sweep.exponentialMass, r.dv, ds))
       }
     }
     let dq = 0, dn = 0, dvol = 0, toRain = 0, toRainN = 0
