@@ -1,3 +1,4 @@
+import { ICE2M_MIN } from './ice2m'
 import type { FluxTransport } from './advection'
 import type { AtmosphereModel } from './model'
 import { overlapWeights, refluxBox, type NestGeometry } from './nest-geometry'
@@ -21,7 +22,7 @@ const MOMENTS = {
 
 export const REFLUX_OWNED_FIELDS: ReadonlySet<string> = new Set([...WATER_FIELDS, ...Object.values(MOMENTS).flat()])
 
-interface CloudStock { mass: number; free: number; demand: number; factor: number }
+interface DonorStock { mass: number; free: number; demand: number; factor: number }
 
 interface Face {
   axis: 0 | 1
@@ -45,13 +46,20 @@ export class WaterReflux {
   private readonly coarseKg: Float64Array
   private readonly fineKg: Float64Array
   private readonly donors?: ReturnType<WaterReflux['donorMap']>
+  private readonly graupelLimiter: boolean
+  private cumulativeGraupelRecoveredKg = 0
+  private cumulativeGraupelClippedKg = 0
   private cumulativeRecoveredKg = 0
   private cumulativeCloudClippedKg = 0
   private mixingKg = 0
   private cumulativeMixingKg = 0
   private totals = { requestedAbsKg: 0, clippedKg: 0, roundoffAbsKg: 0 }
 
-  constructor(parent: AtmosphereModel, child: AtmosphereModel, geometry: NestGeometry, cloudLimiter = false) {
+  constructor(parent: AtmosphereModel, child: AtmosphereModel, geometry: NestGeometry, cloudLimiter = false, graupelLimiter = false) {
+    if (graupelLimiter && (!cloudLimiter || !parent.ice2m() || !child.ice2m())) {
+      throw new Error('Graupel limiter requires cloud recovery and two-moment ice')
+    }
+    this.graupelLimiter = graupelLimiter
     this.parent = parent
     this.child = child
     const { ratioX: rx, ratioY: ry, parentI, parentJ } = geometry
@@ -85,6 +93,9 @@ export class WaterReflux {
   }
 
   begin() {
+    if (this.graupelLimiter && (!this.parent.ice2m() || !this.child.ice2m())) {
+      throw new Error('Graupel limiter requires two-moment ice')
+    }
     this.mixingKg = 0
     this.coarseKg.fill(0)
     this.fineKg.fill(0)
@@ -167,24 +178,24 @@ export class WaterReflux {
 
   /** Allocate before restriction. All requests at one level compete simultaneously,
    * including perpendicular faces at corners. Never borrow from other phases. */
-  private recoverCloud() {
+  private recover(field: 'cloud' | 'graupel') {
     const donors = this.donors
     if (!donors) return 0
     const { parent, child } = this, pg = parent.grid, fg = child.grid
-    const cap = .05, cloudSlot = WATER_FIELDS.indexOf('cloud') * this.faces.length
+    const cap = .05, fieldSlot = WATER_FIELDS.indexOf(field) * this.faces.length
     let recovered = 0
     for (let k = 0; k < pg.nz; k++) {
-      const pool = new Map<number, CloudStock>()
+      const pool = new Map<number, DonorStock>()
       const requests = []
       for (const [e, face] of this.faces.entries()) {
-        const slot = (cloudSlot + e) * pg.nz + k
-        const available = parent.cloud[face.outside + k * pg.layer] * pg.dx * pg.dy * pg.hz[k] * parent.env.rho[k]
+        const slot = (fieldSlot + e) * pg.nz + k
+        const available = parent[field][face.outside + k * pg.layer] * pg.dx * pg.dy * pg.hz[k] * parent.env.rho[k]
         const need = -available - (this.fineKg[slot] - this.coarseKg[slot])
         if (need <= 1e-8) continue
         const links = []
         for (const { i, fraction, share } of donors[e]) {
           const j = i + k * fg.layer
-          const mass = child.cloud[j] * child.env.rho[k] * fg.hz[k] * (fg.dx * fg.dy * fraction)
+          const mass = child[field][j] * child.env.rho[k] * fg.hz[k] * (fg.dx * fg.dy * fraction)
           if (mass <= 0) continue
           let cell = pool.get(j)
           if (!cell) {
@@ -219,9 +230,24 @@ export class WaterReflux {
         if (amount < 1e-8) break
       }
       for (const [j, cell] of pool) {
-        const old = child.cloud[j], rate = (cell.mass * cap - cell.free) / cell.mass
-        child.cloud[j] = old * (1 - rate)
-        recovered += cell.mass * (1 - child.cloud[j] / old)
+        const old = child[field][j], rate = (cell.mass * cap - cell.free) / cell.mass
+        const next = Math.fround(old * (1 - rate))
+        if (next === old) continue
+        if (field === 'graupel') {
+          // Scale both moments by the actual stored mass ratio. Reject the whole
+          // debit if rounding or missing moments would change size or density.
+          const n = child.graupelNumber[j], v = child.graupelVolume[j]
+          if (next <= ICE2M_MIN || !(n > 0 && v > 0)) continue
+          const ratio = next / old, nn = Math.fround(n * ratio), vv = Math.fround(v * ratio)
+          if (!(nn > 0 && vv > 0)) continue
+          const meanError = Math.abs(next / nn / (old / n) - 1)
+          const densityError = Math.abs(next / vv / (old / v) - 1)
+          if (!(meanError < 2e-7 && densityError < 2e-7)) continue
+          child.graupelNumber[j] = nn
+          child.graupelVolume[j] = vv
+        }
+        child[field][j] = next
+        recovered += cell.mass * (1 - next / old)
       }
     }
     return recovered
@@ -230,8 +256,10 @@ export class WaterReflux {
   finish(onClip?: (event: RefluxClip) => void) {
     const { parent, child } = this
     const { dx, dy, hz, nz, layer } = parent.grid
-    const recoveredKg = this.recoverCloud()
-    let cloudClippedKg = 0
+    const graupelRecoveredKg = this.graupelLimiter ? this.recover('graupel') : 0
+    const cloudRecoveredKg = this.recover('cloud')
+    const recoveredKg = cloudRecoveredKg + graupelRecoveredKg
+    let cloudClippedKg = 0, graupelClippedKg = 0
     let requestedKg = 0, requestedAbsKg = 0, appliedKg = 0, clippedKg = 0, roundoffKg = 0, roundoffAbsKg = 0
     for (const [s, name] of WATER_FIELDS.entries()) {
       const coarse = parent[name], fine = child[name], moments = MOMENTS[name]
@@ -258,6 +286,7 @@ export class WaterReflux {
         requestedAbsKg += Math.abs(delta)
         appliedKg += (stored - old) * mass
         clippedKg += (limited - wanted) * mass
+        if (name === 'graupel') graupelClippedKg += (limited - wanted) * mass
         if (name === 'cloud') cloudClippedKg += (limited - wanted) * mass
         if (wanted < 0 && onClip) onClip({
           field: name, axis: face.axis, sign: face.sign, outside: face.outside, level: k,
@@ -269,6 +298,8 @@ export class WaterReflux {
         if (old > 0) for (const moment of moments) parent[moment][i] *= stored / old
       }
     }
+    this.cumulativeGraupelRecoveredKg += graupelRecoveredKg
+    this.cumulativeGraupelClippedKg += graupelClippedKg
     this.cumulativeRecoveredKg += recoveredKg
     this.cumulativeCloudClippedKg += cloudClippedKg
     this.cumulativeMixingKg += this.mixingKg
@@ -277,6 +308,9 @@ export class WaterReflux {
     this.totals.roundoffAbsKg += roundoffAbsKg
     return {
       // clippedKg and onClip retain the raw parent deficit. Recovery is a separate fine-grid debit.
+      graupelClippedKg, graupelRecoveredKg, cloudRecoveredKg,
+      cumulativeGraupelClippedKg: this.cumulativeGraupelClippedKg,
+      cumulativeGraupelRecoveredKg: this.cumulativeGraupelRecoveredKg,
       cloudClippedKg, recoveredKg, remainingKg: clippedKg - recoveredKg,
       cumulativeCloudClippedKg: this.cumulativeCloudClippedKg, cumulativeRecoveredKg: this.cumulativeRecoveredKg,
       cumulativeRemainingKg: this.totals.clippedKg - this.cumulativeRecoveredKg,

@@ -9,6 +9,8 @@ export interface CoupledNestOptions extends NestGeometryOptions {
   mixReflux?: boolean
   /** Experimental: compensate cloud water deficits from the fine side of the interface. */
   cloudLimiter?: boolean
+  /** Experimental: debit graupel mass, number and volume together. */
+  graupelLimiter?: boolean
 }
 
 const NONNEGATIVE_FIELDS = [
@@ -66,8 +68,9 @@ export class CoupledNest {
     this.feedback = options.feedback ?? 0.25
     if (options.mixReflux && !options.waterReflux) throw new Error('Mixing reflux requires water reflux')
     if (options.cloudLimiter && !options.mixReflux) throw new Error('Cloud limiter requires mixing reflux')
+    if (options.graupelLimiter && !options.cloudLimiter) throw new Error('Graupel limiter requires cloud recovery')
     if (options.waterReflux) {
-      const reflux = new WaterReflux(parent, child, this.geometry, options.cloudLimiter)
+      const reflux = new WaterReflux(parent, child, this.geometry, options.cloudLimiter, options.graupelLimiter)
       this.reflux = reflux
       this.observeParent = (flux, dt, fields) => reflux.capture(flux, dt, fields, false)
       this.observeChild = (flux, dt, fields) => reflux.capture(flux, dt, fields, true)

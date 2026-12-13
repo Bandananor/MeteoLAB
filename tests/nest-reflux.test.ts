@@ -191,6 +191,62 @@ describe('water reflux at a fixed interface', () => {
     expect(() => new CoupledNest(parent, child, { ...options, waterReflux: true, cloudLimiter: true })).toThrow(/requires mixing reflux/)
   })
 
+  it.each(['active', 'disabled', 'missing number', 'missing volume', 'trace mass'])(
+    'limits graupel and its moments atomically before restriction: %s', mode => {
+      const { parent, child } = models()
+      for (const m of [parent, child]) {
+        m.rainMoments = m.iceMoments = 2
+        m.graupel.fill(0)
+        m.graupelNumber.fill(0)
+        m.graupelVolume.fill(0)
+        m.cloud.fill(0)
+      }
+      const geometry = validateNestGeometry(parent.grid, child.grid, options)
+      const { i0, j0 } = refluxBox(geometry, child.grid)
+      const r = new WaterReflux(parent, child, geometry, true, mode !== 'disabled')
+      const k = 2, { nx, layer, dx, dy, hz } = child.grid
+      const i = 2 * i0 - 1 + (2 * j0 - 1) * nx + k * layer
+      const q = Math.fround(mode === 'trace mass' ? 1e-12 : .001)
+      const n = mode === 'missing number' ? 0 : 800
+      const v = mode === 'missing volume' ? 0 : Math.fround(q / 400)
+      child.graupel[i] = child.graupel[i + layer] = q
+      child.graupelNumber[i] = n
+      child.graupelVolume[i] = v
+      child.cloud[i] = .001
+      const cloud = child.cloud[i]
+      r.begin()
+      r.capture({ horizontalScalarFlux: (_a, _x, _y, z) => z === k ? 1 : 0 }, 3, [child.graupel, child.cloud], true)
+      const report = r.finish()
+      const next = mode === 'active' ? Math.fround(q * .95) : q
+      const mass = dx * dy * .25 * hz[k] * child.env.rho[k]
+      expect(child.graupel[i]).toBe(next)
+      expect(child.graupelNumber[i]).toBe(Math.fround(n * (next / q)))
+      expect(child.graupelVolume[i]).toBe(Math.fround(v * (next / q)))
+      expect(child.graupel[i + layer]).toBe(q)
+      expect(child.cloud[i]).toBe(Math.fround(cloud * .95))
+      expect(report.graupelRecoveredKg).toBeCloseTo((q - next) * mass, 7)
+      expect(report.recoveredKg).toBe(report.graupelRecoveredKg + report.cloudRecoveredKg)
+      expect(report.graupelClippedKg).toBeGreaterThan(0)
+      const covered = geometry.parentI + i0 + (geometry.parentJ + j0) * parent.grid.nx + k * parent.grid.layer
+      for (const field of ['graupel', 'graupelNumber', 'graupelVolume'] as const) {
+        expect(parent[field][covered]).toBe(Math.fround(child[field][i] / 16))
+      }
+      r.begin()
+      const second = r.finish()
+      expect(second.graupelRecoveredKg).toBe(0)
+      expect(second.cumulativeGraupelRecoveredKg).toBe(report.graupelRecoveredKg)
+      expect(second.cumulativeRemainingKg).toBe(report.remainingKg)
+    },
+  )
+
+  it('guards the graupel limiter against missing cloud recovery or inactive ice moments', () => {
+    const { parent, child } = models()
+    const opts = { ...options, waterReflux: true, mixReflux: true, graupelLimiter: true }
+    expect(() => new CoupledNest(parent, child, opts)).toThrow(/requires cloud recovery/)
+    parent.iceMoments = child.iceMoments = 1
+    expect(() => new CoupledNest(parent, child, { ...opts, cloudLimiter: true })).toThrow(/two-moment ice/)
+  })
+
   it.each([[0, false], [0.25, false], [0, true], [0.25, true]] as const)(
     'runs a real CPU step with feedback=%s and waterReflux=%s', (feedback, waterReflux) => {
       const { parent, child } = models()
