@@ -9,20 +9,52 @@ const [chrome, ...flags] = process.argv.slice(2)
 const rainTiming = process.env.METEOLAB_RAIN_TIMING === '1'
 // METEOLAB_EXCHANGE_SNAPSHOT=<2M snapshot> runs a paired hardware benchmark.
 const snapshot = process.env.METEOLAB_EXCHANGE_SNAPSHOT
-const snapshotId = snapshot ? crypto.randomUUID() : ''
+// METEOLAB_ICE_STEP=1 compares the experimental G4 step with both CPU and G3.
+const iceStep = process.env.METEOLAB_ICE_STEP === '1'
+if (iceStep && !snapshot) throw new Error('Set METEOLAB_EXCHANGE_SNAPSHOT for the G4 step')
+// METEOLAB_ICE_STAGE=<post-snow.json.gz> checks the isolated 2M graupel/hail kernel.
+const iceStage = process.env.METEOLAB_ICE_STAGE
+if ([snapshot, iceStage, rainTiming].filter(Boolean).length > 1) throw new Error('Select one gpucheck mode')
+const snapshotId = snapshot || iceStage ? crypto.randomUUID() : ''
 if (!chrome) throw new Error('Usage: node tools/gpucheck.mjs <Chrome executable> [Chrome flags...]')
 
 function validate(result) {
   if (result.unavailable) throw new Error(`WebGPU unavailable: ${result.unavailable}`)
   if (result.error || result.stepFailed) throw new Error(result.error || result.stepFailed)
+  if (iceStage) {
+    const stage = result.iceStage
+    if (!stage?.storm || !stage.probes) throw new Error('Missing ice stage results')
+    console.log(JSON.stringify(stage))
+    for (const test of [stage.storm, stage.probes]) {
+      if (!test.nodes || test.flagMismatches !== 0 || Object.keys(test.fields).length !== 15) throw new Error('Ice stage coverage or wet flags')
+      for (const [key, row] of Object.entries(test.fields)) {
+        if (!Number.isFinite(row.relative) || row.relative > 5e-3) throw new Error(key + ' outside ice stage tolerance: ' + row.relative)
+      }
+      if (!Number.isFinite(test.maxWaterFraction) || test.maxWaterFraction > 8 * 2 ** -23 ||
+          !Number.isFinite(test.relativeWaterError) || test.relativeWaterError > 5e-3) throw new Error('Ice stage water budget')
+    }
+    return
+  }
   if (snapshot) {
     if (!result.exchange?.samples?.length) throw new Error('Missing exchange timings')
     const { samples, differences } = result.exchange
     console.log(JSON.stringify(result.exchange))
-    if (samples.length !== 11 || !differences.pressure) throw new Error('Incomplete exchange run')
-    for (const [key, { relative }] of Object.entries(differences)) {
-      const tolerance = key === 'pressure' ? 3e-3 : 5e-3
-      if (!Number.isFinite(relative) || relative > tolerance) throw new Error(key + ' outside full-step tolerance: ' + relative)
+    if (samples.length !== 11 || (iceStep && samples.some(s => !s.candidate?.ice?.down))) throw new Error('Incomplete exchange run')
+    const comparisons = { g3Cpu: differences }
+    if (iceStep) {
+      comparisons.g4Cpu = result.exchange.iceStep?.againstCpu
+      comparisons.g4G3 = result.exchange.iceStep?.againstGpu
+      for (const sample of samples) for (const name of ['cpu', 'gpu', 'candidate']) {
+        const b = sample.budgets?.[name]
+        if (!Number.isFinite(b?.waterDriftKg) || !Number.isFinite(b?.chargeDriftC)) throw new Error('Invalid step budget ' + name)
+      }
+    }
+    for (const [name, fields] of Object.entries(comparisons)) {
+      if (!fields?.pressure || Object.keys(fields).length !== 26) throw new Error('Incomplete comparison ' + name)
+      for (const [key, { relative }] of Object.entries(fields)) {
+        const tolerance = key === 'pressure' ? 3e-3 : 5e-3
+        if (!Number.isFinite(relative) || relative > tolerance) throw new Error(name + ' ' + key + ' outside full-step tolerance: ' + relative)
+      }
     }
     return
   }
@@ -71,8 +103,12 @@ const server = await createServer({
   plugins: [{
     name: 'gpucheck-report',
     configureServer({ middlewares }) {
-      if (snapshot) middlewares.use('/' + snapshotId, async (_req, res, next) => {
-        try { res.end(await readFile(snapshot)) } catch (error) { next(error) }
+      if (snapshotId) middlewares.use('/' + snapshotId, async (_req, res, next) => {
+        try {
+          const data = await readFile(iceStage || snapshot)
+          if (iceStage) res.setHeader('Content-Encoding', 'gzip')
+          res.end(data)
+        } catch (error) { next(error) }
       })
       middlewares.use('/__gpucheck', async (req, res) => {
         if (req.method !== 'POST') { res.writeHead(405).end(); return }
@@ -99,8 +135,9 @@ try {
   profile = await mkdtemp(join(tmpdir(), 'stormlab-gpucheck-'))
   const url = `http://127.0.0.1:${port}/tests/bench/gpucheck.html?report=1&minutes=10&steps=1${rainTiming ? '&rainTiming' : ''}`
   browser = spawn(chrome, [
-    '--headless=new', '--enable-unsafe-webgpu', ...(rainTiming || snapshot ? ['--enable-gpu'] : ['--use-webgpu-adapter=swiftshader']),
-    '--no-first-run', `--user-data-dir=${profile}`, ...flags, snapshot ? url + '&exchange=' + snapshotId : url,
+    '--headless=new', '--enable-unsafe-webgpu', ...(rainTiming || snapshotId ? ['--enable-gpu'] : ['--use-webgpu-adapter=swiftshader']),
+    '--no-first-run', `--user-data-dir=${profile}`, ...flags,
+    snapshotId ? url + (iceStage ? '&iceStage=' : '&exchange=') + snapshotId + (iceStep ? '&iceStep=1' : '') : url,
   ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
   browser.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
   browser.on('error', fail)

@@ -1,6 +1,7 @@
-// Headless gpucheck only. Measure the unmodified step, with no extra queue fences.
+// Headless gpucheck only. Measure full steps, with no extra queue fences.
 import { AtmosphereModel, DT } from '../../src/core'
 import { applyState, readState, STATE_COLUMNS, STATE_FIELDS } from '../../src/core/state'
+import { chargeBudget, waterBudget } from '../../src/core/water'
 import { GpuDynamics } from '../../src/gpu/dynamics'
 import { gpuStep } from '../../src/gpu/step'
 
@@ -15,7 +16,7 @@ function compare(a, b, initial) {
   return { scale, error, relative: scale ? error / scale : error ? null : 0 }
 }
 
-async function trace(model, dyn) {
+async function trace(model, dyn, ice) {
   const sample = {}
   let phase
   const restore = []
@@ -26,7 +27,9 @@ async function trace(model, dyn) {
     restore.push(() => descriptor ? Object.defineProperty(object, key, descriptor) : delete object[key])
   }
   try {
-    for (const key of ['step', 'mix']) wrap(dyn, key, async (call, args) => {
+    const passes = [[dyn, 'step'], [dyn, 'mix']]
+    if (ice) passes.push([ice, 'ice'])
+    for (const [object, key] of passes) wrap(object, key === 'ice' ? 'run' : key, async (call, args) => {
       phase = sample[key] = { up: 0, down: 0, writeMs: 0, maps: 0 }
       const start = now()
       const result = await call(...args)
@@ -36,8 +39,15 @@ async function trace(model, dyn) {
       return result
     })
     const methods = ['beginStep', 'dynamicsInputs', 'fallInputs', 'setCarried', 'landed', 'finishTransport',
-      'runPhysics', 'mixingInputs', 'endGpuStep']
+      'runPhysics', 'mixingInputs', 'endGpuStep', 'discharge']
     const cpu = sample.cpu = {}
+    if (ice) wrap(model, 'runBatchedIce', async (call, args) => {
+      const start = now()
+      const result = await call(...args)
+      sample.physicsMs = now() - start
+      if (sample.ice) cpu.splitPhysics = sample.physicsMs - sample.ice.totalMs
+      return result
+    })
     for (const key of methods) wrap(model, key, (call, args) => {
       const start = now()
       const value = call(...args)
@@ -72,10 +82,13 @@ async function trace(model, dyn) {
       phase.copyMs = now() - copyStart
     })
     const start = now()
-    const result = await gpuStep(model, dyn, DT)
+    const result = await gpuStep(model, dyn, DT, ice)
     sample.gpuMs = now() - start
     if (result.failed || dyn.errors.length) throw new Error(result.failed || dyn.errors.join('; '))
-    sample.physicsMs = cpu.runPhysics
+    // discharge is nested inside endGpuStep. Never add both timings to the total.
+    cpu.endGpuStepOther = cpu.endGpuStep - (cpu.discharge ?? 0)
+    if (ice && !sample.ice) throw new Error('Missing ice pass')
+    if (!ice) sample.physicsMs = cpu.runPhysics
     if (!sample.mix || !sample.gpuRain) throw new Error('Expected GPU mixing and 2M rain')
     return sample
   } finally {
@@ -83,7 +96,14 @@ async function trace(model, dyn) {
   }
 }
 
-export async function measureExchange(id) {
+function accumulate(differences, reference, model, initial) {
+  for (const k of [...STATE_FIELDS, ...STATE_COLUMNS, 'pressure']) {
+    const delta = compare(reference[k], model[k], k === 'pressure' ? null : initial[k])
+    if (!differences[k] || delta.error > differences[k].error) differences[k] = delta
+  }
+}
+
+export async function measureExchange(id, useIce = false) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   const info = adapter?.info
   if (!info || info.isFallbackAdapter || /swiftshader|warp|llvmpipe|software|basic render/i.test([info.vendor, info.architecture, info.description].join(' '))) {
@@ -98,29 +118,48 @@ export async function measureExchange(id) {
   const initial = make()
   if (!initial.ice2m() || !initial.rain2m() || !initial.gpuMixing()) throw new Error('Expected GPU-compatible 2M state')
   const dyn = await GpuDynamics.fromAdapter(initial.grid, initial.env, adapter)
-  const samples = [], differences = {}
+  const samples = [], differences = {}, againstCpu = {}, againstGpu = {}
+  const startWater = waterBudget(initial), startCharge = chargeBudget(initial)
+  const budget = m => ({
+    waterDriftKg: waterBudget(m).remainder - startWater.remainder,
+    chargeDriftC: chargeBudget(m).remainder - startCharge.remainder,
+    flashes: { ...m.flashCount },
+  })
+  let ice
   try {
+    if (useIce) {
+      if (!initial.canBatchIce()) throw new Error('Expected GPU-compatible 2M ice state')
+      const { GpuIce2m } = await import('../../src/gpu/ice2m-pass')
+      ice = await GpuIce2m.create(dyn.device, initial.grid)
+    }
     for (let pair = -3; pair < 11; pair++) {
-      const cpu = make(), gpu = make()
-      let cpuMs, row
-      for (const gpuFirst of [!!(pair % 2), !(pair % 2)]) {
-        if (gpuFirst) row = await trace(gpu, dyn)
-        else {
-          const start = now()
-          cpu.step(DT)
-          cpuMs = now() - start
-        }
+      const cpu = make(), gpu = make(), candidate = useIce ? make() : null
+      let cpuMs, row, iceRow
+      const runCpu = () => {
+        const start = now()
+        cpu.step(DT)
+        cpuMs = now() - start
       }
+      // Keep G3 and G4 consecutive and alternate their order. G3 alone still pairs with the CPU.
+      if (candidate || !(pair % 2)) runCpu()
+      if (candidate && pair % 2) iceRow = await trace(candidate, dyn, ice)
+      row = await trace(gpu, dyn)
+      if (candidate && !(pair % 2)) iceRow = await trace(candidate, dyn, ice)
+      if (!candidate && pair % 2) runCpu()
       if (pair < 0) continue
-      samples.push({ cpuMs, ...row })
-      for (const k of [...STATE_FIELDS, ...STATE_COLUMNS, 'pressure']) {
-        const delta = compare(cpu[k], gpu[k], k === 'pressure' ? null : initial[k])
-        if (!differences[k] || delta.error > differences[k].error) differences[k] = delta
+      const budgets = candidate ? { cpu: budget(cpu), gpu: budget(gpu), candidate: budget(candidate) } : undefined
+      samples.push({ cpuMs, ...row, candidate: iceRow, budgets })
+      accumulate(differences, cpu, gpu, initial)
+      if (candidate) {
+        accumulate(againstCpu, cpu, candidate, initial)
+        accumulate(againstGpu, gpu, candidate, initial)
       }
     }
     const { nx, ny, nz, dx } = initial.grid
-    return { adapter: dyn.adapter, browser: navigator.userAgent, nx, ny, nz, dx, time: initial.time, dt: DT, samples, differences }
+    return { adapter: dyn.adapter, browser: navigator.userAgent, nx, ny, nz, dx, time: initial.time, dt: DT,
+      samples, differences, iceStep: useIce ? { againstCpu, againstGpu } : undefined }
   } finally {
+    ice?.destroy()
     dyn.device.destroy()
   }
 }

@@ -25,9 +25,12 @@ const relativeError = (error: number, scale: number) => error === 0 ? 0 : error 
 try {
   if (params.has('report') && !await navigator.gpu?.requestAdapter()) {
     result.unavailable = 'Chrome returned no WebGPU adapter'
+  } else if (params.has('iceStage')) {
+    const { checkIceStage } = await import('./ice2m-gpu.mjs')
+    result.iceStage = await checkIceStage(params.get('iceStage'))
   } else if (params.has('exchange')) {
     const { measureExchange } = await import('./gpu-exchange.mjs')
-    result.exchange = await measureExchange(params.get('exchange'))
+    result.exchange = await measureExchange(params.get('exchange'), params.has('iceStep'))
   } else if (params.has('rainTiming')) await timeWarmRain()
   else await runCheck()
 } catch (e) { result.error = String(e?.stack ?? e); log(result.error) }

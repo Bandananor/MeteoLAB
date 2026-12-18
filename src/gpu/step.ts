@@ -4,6 +4,7 @@
 // Used by the worker (simulation.worker.ts) and the check (tests/bench/gpucheck.ts).
 import type { AtmosphereModel } from '../core/model'
 import type { GpuDynamics } from './dynamics'
+import type { GpuIce2m } from './ice2m-pass'
 
 function finite(values: Float32Array) {
   for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false
@@ -14,7 +15,7 @@ function finite(values: Float32Array) {
  * One step by dt (the caller advances model.time). Returns the time spent waiting for the GPU (ms) and, if the GPU
  * failed, why: the step is then finished on the CPU, and the caller should stop using this GpuDynamics.
  */
-export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): Promise<{ waitMs: number; failed: string | null }> {
+export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number, ice?: Pick<GpuIce2m, 'batch' | 'run'>): Promise<{ waitMs: number; failed: string | null }> {
   m.beginStep(dt, false)
   const { fields, env } = m.dynamicsInputs(), falls = m.fallInputs(dt)
   let t0 = performance.now(), waitMs = 0
@@ -45,7 +46,18 @@ export async function gpuStep(m: AtmosphereModel, g: GpuDynamics, dt: number): P
       }
     }
   }
-  m.runPhysics(dt, !!(first.warm && rain && !g.errors.length))
+  const warm = !!(first.warm && rain && !g.errors.length)
+  if (ice && warm && m.canBatchIce()) {
+    const failure = await m.runBatchedIce(dt, ice.batch, async () => {
+      const start = performance.now()
+      try {
+        const values = await ice.run(m.env, dt)
+        if (g.errors.length) throw new Error(g.errors[0])
+        return values
+      } finally { waitMs += performance.now() - start }
+    })
+    if (failure && !g.errors.length) g.errors.push(failure)
+  } else m.runPhysics(dt, warm)
   if (g.errors.length) {
     m.finishStep(dt)
     return { waitMs, failed: g.errors[0] }

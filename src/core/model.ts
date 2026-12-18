@@ -18,6 +18,7 @@ import { hailFallSpeed, hailMaxDiameter, hailProcesses, N0H, RHO_H, wetGrowing }
 import { CRYSTAL_MASS, fragmentsPerKg, freezeRain, iceProcesses, N0S, RHO_S, saturationAdjustMixed, settleCrystals, snowFallSpeed, snowProcesses, SPLINTERS, splintering } from './ice'
 import { exponentialMeanMass, fallSpeeds, fallSpeedZ, G1, RAIN_MIN, type RainBreakup, rain2mProcesses, rainNumberChange } from './rain2m'
 import { densityOf, GRAUPEL_2M, HAIL_2M, ICE2M_MIN, type IceClass, ice2mProcesses, largestDiameter, momentSpeed, oneMomentDropNumber, reflectivityFactor, rimerMoments } from './ice2m'
+import { applyIceCell, ICE_STRIDE, type Ice2mBatch, type IcePhase } from './ice2m-batch'
 import { fallSpeed, interceptOf, N0_MP, qsatP, type RainIntercept, rainProcesses, saturationAdjust } from './microphysics'
 import { PressureSolver } from './pressure'
 import { dragCoefficient, LONGWAVE_LOSS, surfaceFluxes } from './surface'
@@ -1259,6 +1260,37 @@ export class AtmosphereModel implements TaskModel {
 
   runPhysics(dt: number, gpuRain: boolean) {
     this.runner.run(gpuRain ? 'physicsGpuRain' : 'physics', this.grid.nz, dt)
+    this.collectPhysics()
+  }
+
+  /** The experimental split needs the fused rain result, a flat grid and no per-process heat ledger. */
+  canBatchIce() {
+    return this.gpuDynamics() && this.ice2m() && this.rain2m() && !!this.gpuRainResult && !this.budget && !this.solid
+  }
+
+  /** Run the same per-node physics in two passes. On rejection the CPU starts at graupel,
+   * with the results of the first pass still in place. Never repeat rain, freezing or snow. */
+  async runBatchedIce(dt: number, batch: Ice2mBatch, solve: () => Promise<Float32Array>) {
+    if (!this.canBatchIce()) throw new Error('Incompatible ice configuration')
+    if (batch.cells.length !== ICE_STRIDE * this.grid.n) {
+      this.runPhysics(dt, true)
+      return 'Incompatible ice batch'
+    }
+    const capture: IcePhase = { batch, phase: 'capture' }
+    for (let z = 0; z < this.grid.nz; z++) this.physics(z, dt, this.gpuRainResult, capture)
+    let result: Float32Array | null = null, failure: string | null = null
+    try {
+      const out = await solve()
+      batch.validate(out)
+      result = out
+    } catch (e) { failure = String(e) }
+    const resume: IcePhase = { batch, phase: 'resume', result }
+    for (let z = 0; z < this.grid.nz; z++) this.physics(z, dt, this.gpuRainResult, resume)
+    this.collectPhysics()
+    return failure
+  }
+
+  private collectPhysics() {
     const lw = this.levelWater, wb = this.water
     for (let k = 0; k < lw.length; k += 4) { wb.condensed += lw[k]; wb.evaporated += lw[k + 1]; wb.rainEvaporated += lw[k + 2]; wb.surface += lw[k + 3] }
     for (const c of this.levelCharge) this.charge.separated += c
@@ -1504,7 +1536,7 @@ export class AtmosphereModel implements TaskModel {
   }
 
   /** Microphysics, buoyancy, Coriolis, surface fluxes and the sponge at every node of level z (nodes are independent). */
-  private physics(z: number, dt: number, gpuRain?: Float32Array) {
+  private physics(z: number, dt: number, gpuRain?: Float32Array, icePass?: IcePhase) {
     const { nx, ny, zs, height: H, layer } = this.grid, withIce = this.withIce(), staged = this.staged()
     // The water budget of this level: kg per unit of mixing ratio at a node (rho dV), the four terms.
     const nodeMass = this.grid.dx * this.grid.dy * this.grid.hz[z] * this.env.rho[z], lw = this.levelWater, l4 = z * 4
@@ -1544,59 +1576,76 @@ export class AtmosphereModel implements TaskModel {
           // The heat budget: theta at the start, and theta just before each process (its change goes to its term).
           const start = theta[i]
           let mark = 0, given = 0, pulled = 0
-          if (advecting) { theta[i] += addTheta; q[i] = Math.max(0, q[i] + addQ) }
-          const q0 = q[i]
-          if (electric) { before[0] = ice[i] + snow[i]; before[1] = graupel[i] + hail[i]; before[2] = rain[i]; before[3] = cloud[i] }
-          // Kessler warm rain, then saturation adjustment (vapour and cloud water in equilibrium after every step).
-          // Evaporation of rain and cloud feeds the cold-pool indicator.
-          let evap = 0
-          if (gpuRain) {
-            cloud[i] = gpuRain[4 * i]
-            rain[i] = gpuRain[4 * i + 1]
-            rainNumber[i] = gpuRain[4 * i + 2]
-            evap = gpuRain[4 * i + 3]
-            q[i] += evap
-          } else if (this.rainFormation) {
-            evap = rain2m ? rain2mProcesses(q, cloud, rain, rainNumber, i, theta[i] * exner, p, rhoZ, dt, this.rainBreakup, evaporate)
-              : rainProcesses(q, cloud, rain, i, theta[i] * exner, p, rhoZ, dt, intercept, evaporate)
-          }
-          // Evaporation takes exactly L/cp per unit mass from the air (no strength multiplier): energy is conserved.
-          if (evap > 0) { const cool = LV / CP / exner * evap; mark = theta[i]; theta[i] -= cool; cold[i] += cool; if (budget) { bEvap![i] += theta[i] - mark; given += theta[i] - mark } }
-          // Ice: rain freezes (Bigg into graupel, below -38 °C at once), crystals nucleate and grow by deposition (at the
-          // droplets' expense in a cloud) or sublimate, snow aggregates, rimes, grows by deposition, sublimates and
-          // melts, graupel rimes, collects and melts; melting and sublimation feed the cold-pool indicator like evaporation.
-          let cond: number
-          if (withIce) {
-            mark = theta[i]
-            let rainMark = rain[i]
-            const graupelMark = graupel[i]
-            freezeRain(theta, rain, graupel, i, exner)
-            // Two-moment graupel: the drops frozen at once (below -38 °C) become as many graupel particles of 900 kg/m3.
-            if (ice2m && graupel[i] > graupelMark) {
-              const frozenDrops = rain2m ? rainNumber[i] : oneMomentDropNumber(rainMark, rhoZ, intercept)
-              this.graupelNumber[i] += rainMark > 0 ? frozenDrops * (1 - rain[i] / rainMark) : 0
-              this.graupelVolume[i] += (graupel[i] - graupelMark) / 900
+          let q0: number, evap = 0, cond: number, iceBefore = 0, cloudBefore = 0, rainMark = 0
+          if (icePass?.phase === 'resume') {
+            const b = 7 * i, saved = icePass.batch.saved
+            q0 = saved[b]; iceBefore = saved[b + 1]; cloudBefore = saved[b + 2]
+            evap = gpuRain![4 * i + 3]
+            if (electric) {
+              before[0] = saved[b + 3]; before[1] = saved[b + 4]; before[2] = saved[b + 5]; before[3] = saved[b + 6]
             }
-            // Two-moment rain: drops leave with the mass the ice takes (mean drop mass kept) and melt in as drops of the
-            // melting particles' mean mass (rain2m.ts rainNumberChange).
-            if (rain2m) { rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, 0); rainMark = rain[i] }
-            // The crystals first match the ice the transport (or a loaded state without them) left.
-            settleCrystals(ice, iceNumber, i)
-            cold[i] += iceProcesses(theta, q, ice, snow, iceNumber, i, exner, p, rhoZ, dt)
-            if (budget) { bIce![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
-            const iceBefore = ice[i], cloudBefore = cloud[i]
-            const snowMass = rain2m || ice2m ? exponentialMeanMass(snow[i], N0S, RHO_S, rhoZ) : 0
-            const graupelBefore = graupel[i]
-            cold[i] += snowProcesses(theta, q, cloud, ice, snow, rain, i, exner, p, rhoZ, rhoGround, dt, graupel)
-            // Rimed snow turned into two-moment graupel: as many particles as snow ones, at 250 kg/m3.
-            if (ice2m && graupel[i] > graupelBefore) { const gain = graupel[i] - graupelBefore; this.graupelNumber[i] += gain / Math.max(1e-12, snowMass); this.graupelVolume[i] += gain / 250 }
-            if (rain2m) { rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, snowMass); rainMark = rain[i] }
-            if (budget) { bSnow![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
+          } else {
+            if (advecting) { theta[i] += addTheta; q[i] = Math.max(0, q[i] + addQ) }
+            q0 = q[i]
+            if (electric) { before[0] = ice[i] + snow[i]; before[1] = graupel[i] + hail[i]; before[2] = rain[i]; before[3] = cloud[i] }
+            // Kessler warm rain, then saturation adjustment (vapour and cloud water in equilibrium after every step).
+            // Evaporation of rain and cloud feeds the cold-pool indicator.
+            if (gpuRain) {
+              cloud[i] = gpuRain[4 * i]
+              rain[i] = gpuRain[4 * i + 1]
+              rainNumber[i] = gpuRain[4 * i + 2]
+              evap = gpuRain[4 * i + 3]
+              q[i] += evap
+            } else if (this.rainFormation) {
+              evap = rain2m ? rain2mProcesses(q, cloud, rain, rainNumber, i, theta[i] * exner, p, rhoZ, dt, this.rainBreakup, evaporate)
+                : rainProcesses(q, cloud, rain, i, theta[i] * exner, p, rhoZ, dt, intercept, evaporate)
+            }
+            // Evaporation takes exactly L/cp per unit mass from the air (no strength multiplier): energy is conserved.
+            if (evap > 0) { const cool = LV / CP / exner * evap; mark = theta[i]; theta[i] -= cool; cold[i] += cool; if (budget) { bEvap![i] += theta[i] - mark; given += theta[i] - mark } }
+            // Ice: rain freezes (Bigg into graupel, below -38 °C at once), crystals nucleate and grow by deposition (at the
+            // droplets' expense in a cloud) or sublimate, snow aggregates, rimes, grows by deposition, sublimates and
+            // melts, graupel rimes, collects and melts; melting and sublimation feed the cold-pool indicator like evaporation.
+            if (withIce) {
+              mark = theta[i]
+              rainMark = rain[i]
+              const graupelMark = graupel[i]
+              freezeRain(theta, rain, graupel, i, exner)
+              // Two-moment graupel: the drops frozen at once (below -38 °C) become as many graupel particles of 900 kg/m3.
+              if (ice2m && graupel[i] > graupelMark) {
+                const frozenDrops = rain2m ? rainNumber[i] : oneMomentDropNumber(rainMark, rhoZ, intercept)
+                this.graupelNumber[i] += rainMark > 0 ? frozenDrops * (1 - rain[i] / rainMark) : 0
+                this.graupelVolume[i] += (graupel[i] - graupelMark) / 900
+              }
+              // Two-moment rain: drops leave with the mass the ice takes (mean drop mass kept) and melt in as drops of the
+              // melting particles' mean mass (rain2m.ts rainNumberChange).
+              if (rain2m) { rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, 0); rainMark = rain[i] }
+              // The crystals first match the ice the transport (or a loaded state without them) left.
+              settleCrystals(ice, iceNumber, i)
+              cold[i] += iceProcesses(theta, q, ice, snow, iceNumber, i, exner, p, rhoZ, dt)
+              if (budget) { bIce![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
+              iceBefore = ice[i]; cloudBefore = cloud[i]
+              const snowMass = rain2m || ice2m ? exponentialMeanMass(snow[i], N0S, RHO_S, rhoZ) : 0
+              const graupelBefore = graupel[i]
+              cold[i] += snowProcesses(theta, q, cloud, ice, snow, rain, i, exner, p, rhoZ, rhoGround, dt, graupel)
+              // Rimed snow turned into two-moment graupel: as many particles as snow ones, at 250 kg/m3.
+              if (ice2m && graupel[i] > graupelBefore) { const gain = graupel[i] - graupelBefore; this.graupelNumber[i] += gain / Math.max(1e-12, snowMass); this.graupelVolume[i] += gain / 250 }
+              if (rain2m) { rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, snowMass); rainMark = rain[i] }
+              if (budget) { bSnow![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
+              if (icePass && fields2m) {
+                icePass.batch.capture(fields2m, i, q0, iceBefore, cloudBefore, before)
+                continue
+              }
+            }
+          }
+          if (withIce) {
             const rainBefore = rain[i]
             let rainFrozen: number
             if (fields2m) {
               // Two-moment graupel and hail (ice2m.ts): their own rain drops in and out.
-              wet2m = ice2mProcesses(fields2m, i, exner, p, rhoZ, dt, rain2m ? undefined : intercept); cold[i] += wet2m.cooling
+              wet2m = icePass?.phase === 'resume' && icePass.result
+                ? applyIceCell(fields2m, i, icePass.result)
+                : ice2mProcesses(fields2m, i, exner, p, rhoZ, dt, rain2m ? undefined : intercept)
+              cold[i] += wet2m.cooling
               if (budget) { bGraupel![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
               rainFrozen = theta[i] * exner < 273.15 ? Math.max(0, rainBefore - rain[i]) : 0
             } else {
@@ -1701,6 +1750,7 @@ export class AtmosphereModel implements TaskModel {
         }
       }
     }
+    if (icePass?.phase === 'capture') return
     if (withIce) for (let i = z * layer, e = i + layer; i < e; i++) this.condensate[i] = cloud[i] + ice[i]
     lw[l4] = wCond * nodeMass; lw[l4 + 1] = wEvap * nodeMass; lw[l4 + 2] = wRain * nodeMass; lw[l4 + 3] = wSurf * nodeMass; this.levelCharge[z] = wCharge * nodeMass
   }

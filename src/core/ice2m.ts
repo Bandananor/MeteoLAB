@@ -43,11 +43,11 @@ export interface IceClass { alpha: number; rhoMin: number; rhoMax: number; rhoNo
 export const GRAUPEL_2M: IceClass = { alpha: 0, rhoMin: 170, rhoMax: 900, rhoNone: 500, dMin: .3e-3, dMax: 20e-3 }
 export const HAIL_2M: IceClass = { alpha: 1, rhoMin: 500, rhoMax: 900, rhoNone: 800, dMin: .3e-3, dMax: 40e-3 }
 /** Bigg (1953) freezing constants as Lin (1983): B' m^-3 s^-1, A' 1/K. */
-const BIGG_B = 100, BIGG_A = .66
+export const BIGG_B = 100, BIGG_A = .66
 /** Time scale of graupel turning into hail: the tail past the wet-growth onset diameter per this many seconds (NSSL: per step of ~3 s). */
 export const HAIL_TIME = 3
 /** Lin's (1983) snow-to-graupel conversion: rate 1e-3 exp(0.09 Tc) above this much snow, kg/kg; new graupel at this density. */
-const SNOW_GRAUPEL = 6e-4, SNOW_GRAUPEL_DENSITY = 250
+export const SNOW_GRAUPEL = 6e-4, SNOW_GRAUPEL_DENSITY = 250
 /** Below this much of a class (kg/kg) a node has none. */
 export const ICE2M_MIN = 1e-12
 
@@ -136,8 +136,8 @@ function sweepCoefficients(c: IceClass) {
   const terms = (y: MassShape, k: 0 | 1) => ({ a, b: delabk(x, y, k), c: delbk(y, k) })
   return { dropletMass: terms(DROPLETS, 1), exponentialMass: terms(EXPONENTIAL, 1), exponentialNumber: terms(EXPONENTIAL, 0) }
 }
-const GRAUPEL_SWEEP = sweepCoefficients(GRAUPEL_2M)
-const HAIL_SWEEP = sweepCoefficients(HAIL_2M)
+export const GRAUPEL_SWEEP = sweepCoefficients(GRAUPEL_2M)
+export const HAIL_SWEEP = sweepCoefficients(HAIL_2M)
 
 /** Collection factor for collector diameter dx and collected diameter dy. */
 function sweepFactor({ a, b, c }: typeof GRAUPEL_SWEEP.dropletMass, dx: number, dy: number) {

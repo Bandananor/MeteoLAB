@@ -2,9 +2,9 @@ import { fallLaw, ICE2M_MIN } from '../core/ice2m'
 import { RHO_00 } from '../core/rain2m'
 
 // Keep the knots of the CPU law, including its linear extrapolation above 850 kg/m³.
-const knots = Array.from({ length: 9 }, (_, i) => `vec2f(${fallLaw(50 + i * 100).join(', ')})`)
+export const iceLawKnots = Array.from({ length: 9 }, (_, i) => `vec2f(${fallLaw(50 + i * 100).join(', ')})`)
 
-export const iceSpeedsWGSL = /* wgsl */`
+export const iceGammaWGSL = /* wgsl */`
 // Lanczos for Gamma(1+b), followed by the recurrence for the higher moments.
 fn gammaOnePlus(b: f32) -> f32 {
   let t = b + 7.5;
@@ -20,10 +20,11 @@ fn nextThree(k: f32, b: f32) -> f32 {
   return x * (x + 1.0) * (x + 2.0) / (k * (k + 1.0) * (k + 2.0));
 }
 
-fn iceSpeeds(q: f32, n: f32, vol: f32, rho: f32) -> vec3f {
+`
+export const iceSpeedsWGSL = /* wgsl */`${iceGammaWGSL}fn iceSpeeds(q: f32, n: f32, vol: f32, rho: f32) -> vec3f {
   if (!(q > ${ICE2M_MIN}) || !(n > 0.0)) { return vec3f(0.0); }
   let density = particleDensity(q, vol);
-  let laws = array<vec2f, 9>(${knots.join(', ')});
+  let laws = array<vec2f, 9>(${iceLawKnots.join(', ')});
   let pos = max(0.0, (density - 50.0) / 100.0);
   let i = min(7u, u32(pos));
   let law = laws[i] + (pos - f32(i)) * (laws[i + 1u] - laws[i]);

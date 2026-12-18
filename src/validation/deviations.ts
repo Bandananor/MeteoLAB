@@ -6,12 +6,13 @@
  * that must hold (tools/validate.ts). Deviations without a number to test (the supercell types, the tracker's splits,
  * the slow initiation by the sun) are listed in QUALITATIVE.
  */
-import { AtmosphereModel, classifyEcho, DT, lowEcho, momentsAt, reflectivity, SCENARIOS, type SimConfig, type StratiformKind } from '../core'
+import { AtmosphereModel, DT, lowEcho, momentsAt, ORG, reflectivity, SCENARIOS, type SimConfig } from '../core'
 import { ECHO_TOP_DBZ, VIL_MAX_DBZ } from '../core/ppi'
 import { SUMMER_DAY } from '../core/fixtures'
 import { environmentOf, withMoisture, withShear } from '../regime/grid'
 import type { Check, ValidationCase } from './cases'
 import { squallLine, type Threads } from './squall'
+import { squallEcho } from './squall-echo'
 
 const INF = Infinity
 const check = (quantity: string, unit: string, value: number, reference: string, bounds: readonly [number, number]): Check => ({ quantity, unit, value, reference, bounds })
@@ -115,21 +116,26 @@ export const LONG_DEVIATIONS: (ValidationCase & { plan: string; cause: string })
   {
     id: 'squall-line-coarse', title: 'Squall line at 1.2 km, shear 20 m/s over 2.5 km (Weisman & Rotunno 2004 set-up), 4 h', minutes: 90, plan: 'Э1 (B1)',
     source: 'mature squall lines keep a cold pool with C 19–26 m/s for 6 h (Weisman & Rotunno 2004, Table 1b, at 1 km); linear MCSs have a stratiform region — trailing in 58 %, leading 19 %, parallel 23 % (Parker & Johnson 2000, MWR 128, 3413)',
-    cause: 'single-moment graupel and snow fall out near the convective line instead of spreading rearward (12.11.2026: no stratiform at any sample of 2–4 h, while the line holds — C 22.6–28.1 m/s, mean 24.5; 108 min on 10 threads)',
+    cause: 'limited rearward spread of precipitation is a hypothesis. A straight transverse line can also be too short for the object classifier. The 1M run on 12.11.2026 had mean C 24.5 m/s and no classified stratiform region at 2–4 h',
     run(threads?: Threads) {
-      const stratiform: StratiformKind[] = []
+      const echoes: ReturnType<typeof squallEcho>[] = []
       const samples = squallLine({ us: 20, dx: 1.2, hours: 4 }, threads, (s, m) => {
         if (s.minutes < 120) return
-        const g = m.grid, line = classifyEcho(lowEcho(m), g.nx, g.ny, g.dx / 1000, g.dy / 1000, [1, 0]).find(o => o.kind === 'line' || o.kind === 'bow')
-        stratiform.push(line?.stratiform ?? 'none')
+        echoes.push(squallEcho(lowEcho(m), m.grid, s.front?.km ?? null))
       })
       const late = samples.filter(s => s.minutes >= 120), fronts = late.flatMap(s => s.front ? [s.front] : [])
+      const stratiform = echoes.map(e => e.line?.stratiform ?? null)
+      const coverage = (key: 'frontCore' | 'rearEcho') => echoes.map(e => e[key]?.fraction.toFixed(2) ?? 'n/a').join(', ')
+      const geometry = echoes.length && echoes[0].transverseKm < ORG.lineLength
+        ? ` A straight transverse line spans at most ${echoes[0].transverseKm} km, below the ${ORG.lineLength} km line threshold.` : ''
       const mean = (v: number[]) => v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN
       return { checks: [
         check('2–4 h: samples with a −1 K line-averaged cold pool', '', fronts.length / late.length, 'all (lines live 6 h)', [1, 1]),
         check('2–4 h: mean C (eq. 11, C² = −B min H)', 'm/s', mean(fronts.map(f => f.c)), '19–26', [19, 26]),
-        check('2–4 h: share of samples whose line has a stratiform region', '', stratiform.filter(k => k !== 'none').length / Math.max(1, stratiform.length), 'most linear MCSs', [.5, 1]),
-      ], note: `Every 30 min from 2 h: C ${fronts.map(f => f.c.toFixed(1)).join(', ')} m/s; stratiform ${stratiform.join(', ')}; rows with w ≥ 5 m/s at 3 km ${late.map(s => s.rows.toFixed(2)).join(', ')}; w max ${late.map(s => s.wMax.toFixed(0)).join(', ')} m/s.` }
+        check('2–4 h: share of samples whose line has a stratiform region', '', stratiform.filter(k => k && k !== 'none').length / Math.max(1, stratiform.length), 'most linear MCSs', [.5, 1]),
+      ], note: `Every 30 min from 2 h, C (m/s) was ${fronts.map(f => f.c.toFixed(1)).join(', ')}. Classified stratiform regions were ${stratiform.map(k => k ?? 'no classified line').join(', ')}.${geometry} ` +
+        `Row fractions with ≥${ORG.core} dBZ from 20 km behind to 10 km ahead were ${coverage('frontCore')}. Fractions with ≥${ORG.stratiform} dBZ 20–50 km behind were ${coverage('rearEcho')}. ` +
+        `Fractions with w ≥ 5 m/s at 3 km anywhere along x were ${late.map(s => s.rows.toFixed(2)).join(', ')}. Maximum w (m/s) was ${late.map(s => s.wMax.toFixed(0)).join(', ')}.` }
     },
   },
 ]
