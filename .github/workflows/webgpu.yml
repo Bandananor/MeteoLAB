@@ -25,4 +25,6 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - name: Compare WebGPU (SwiftShader) against TypeScript
-        run: node tools/gpucheck.mjs google-chrome --no-sandbox
+        run: >-
+          node tools/gpucheck.mjs google-chrome --no-sandbox
+          --enable-gpu --use-angle=swiftshader --enable-unsafe-swiftshader
