@@ -28,6 +28,31 @@ function total(carriers: Float32Array[]) {
 }
 
 describe('lightning (2.3 step 3)', () => {
+  it('rejects an IC transfer lost to Float32 rounding but keeps the same charge on weaker carriers', () => {
+    const l = new Lightning(grid, air, 7)
+    const a = grid.layer, b = a + 1, tiny = 2 ** -53
+    const carriers = [0, 1, 2].map(() => new Float32Array(grid.n))
+    // Opposing carriers cancel down to +/- tiny. Only the large carrier
+    // opposes the deposit, so its stored value cannot resolve that change.
+    for (const [i, sign] of [[a, 1], [b, -1]]) {
+      carriers[0][i] = sign * 2 ** -25
+      carriers[1][i] = -carriers[0][i] + sign * 2 ** -48
+      carriers[2][i] = sign * (tiny - 2 ** -48)
+      l.rho[i] = sign * tiny * air[1]
+      l.phi[i] = sign * 1e6
+    }
+    const values = () => carriers.map(c => [c[a], c[b]])
+    const before = values()
+    const transfer = () => l['deposit']([a, b], [], 0, false, carriers)
+    expect(transfer()).toBe(0)
+    expect(values()).toEqual(before)
+    carriers[0][a] = tiny; carriers[0][b] = -tiny
+    carriers[1].fill(0); carriers[2].fill(0)
+    expect(transfer()).toBeGreaterThan(0)
+    expect(Math.abs(carriers[0][a])).toBeLessThan(tiny)
+    expect(Math.abs(carriers[0][b])).toBeLessThan(tiny)
+  })
+
   it('a normal tripole discharges inside the cloud: a neutral IC flash between the main charges, no carrier changes sign, the field falls below the threshold', () => {
     const carriers = storm([[10000, 2], [6500, -3.5], [3500, 1]]), before = carriers.map(c => c.slice()), start = total(carriers)
     const lightning = new Lightning(grid, air, 7)

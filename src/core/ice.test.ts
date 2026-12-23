@@ -82,6 +82,46 @@ describe('ice microphysics (stage 1)', () => {
     expect(s.cloud[0]).toBeGreaterThan(5e-4)
   })
 
+  // Classic T+40 G5, immediately before iceProcesses. The two fits cross
+  // just below freezing, so the old growth multiplier changed sign.
+  it.each([
+    [40, .8895110146280522, 66406.01946277927, .860169, 307.07769775390625, .00601048628, 2.7889695e-9, 1.4154806e-8, 112.90434, .00222234847],
+    [78, .8716758203824593, 61865.85879697729, .813368, 313.3603210449219, .00655163778, 4.6262255e-10, 1.405644e-8, 21.551605, .00532632647],
+  ])('keeps the crystal and snow budgets positive at step %i', (_, exner, p, rho, th, vapour, qi, qs, count, liquid) => {
+    const theta = one(th), q = one(vapour), ice = one(qi), snow = one(qs), n = one(count), cloud = one(liquid), rain = one(0)
+    const tc = theta[0] * exner - 273.15
+    expect(qsatP(tc, p)).toBeLessThan(qsatIce(tc, p))
+    expect(q[0]).toBeGreaterThan(qsatIce(tc, p))
+    const water = () => q[0] + ice[0] + snow[0] + cloud[0] + rain[0]
+    const before = water(), growth = n[0] * koenigGrowth(tc, ice[0] / n[0]) * 3
+    const expected = Math.fround(ice[0] + growth)
+    expect(iceProcesses(theta, q, ice, snow, n, 0, exner, p, rho, 3)).toBe(0)
+    expect(ice[0]).toBe(expected)
+    expect(theta[0]).toBe(Math.fround(th + LS * growth / (CP * exner)))
+    expect(theta[0] * exner).toBeLessThan(273.15)
+    snowProcesses(theta, q, cloud, ice, snow, rain, 0, exner, p, rho, 1.2, 3)
+    expect(ice[0]).toBeGreaterThanOrEqual(0)
+    expect(snow[0]).toBeGreaterThan(0)
+    expect(Math.abs(water() - before)).toBeLessThan(1e-9)
+  })
+
+  it('retains the normal growth law, sublimation and inactive cases near the crossing', () => {
+    const p = 66000
+    function run(tc: number, excess: number, dt = 3, count = 100) {
+      const theta = one(273.15 + tc), t = theta[0] - 273.15, qsi = qsatIce(t, p)
+      const q = one(qsi + excess), ice = one(count ? 1e-9 : 0), n = one(count)
+      const before = ice[0], gap = qsatP(t, p) - qsi, surplus = q[0] - qsi
+      iceProcesses(theta, q, ice, one(0), n, 0, 1, p, .85, dt)
+      return { before, after: ice[0], t, gap, surplus }
+    }
+    const s = run(-.002, .0001)
+    expect(s.gap).toBeGreaterThan(0)
+    expect(s.after).toBe(Math.fround(s.before + 100 * koenigGrowth(s.t, s.before / 100) * s.surplus / s.gap * 3))
+    expect(run(-.001, -.0001).after).toBeLessThan(s.before)
+    expect(run(-.001, .0001, 0).after).toBe(s.before)
+    expect(run(-.001, .0001, 3, 0).after).toBe(0)
+  })
+
   it('sublimates cloud ice in air dry over ice, cooling it', () => {
     const p = 30000, exner = (p / 1e5) ** KAPPA, theta = one(243.15 / exner), q = one(.5 * qsatIce(-30, p)), ice = one(1e-4), snow = one(0)
     const n = one(1e-4 / 1e-11), cooling = iceProcesses(theta, q, ice, snow, n, 0, exner, p, .45, 10)

@@ -30,7 +30,7 @@ try {
     result.iceStage = await checkIceStage(params.get('iceStage'))
   } else if (params.has('exchange')) {
     const { measureExchange } = await import('./gpu-exchange.mjs')
-    result.exchange = await measureExchange(params.get('exchange'), params.has('iceStep'))
+    result.exchange = await measureExchange(params.get('exchange'), params.has('iceStep'), Number(params.get('iceStep')) >= 2, params.get('iceStep') === '3')
   } else if (params.has('rainTiming')) await timeWarmRain()
   else await runCheck()
 } catch (e) { result.error = String(e?.stack ?? e); log(result.error) }

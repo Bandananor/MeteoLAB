@@ -380,8 +380,13 @@ export class Lightning {
       this.fromGround -= charge
       for (let c = 0; c < nodes.length; c++) if (deposit[c] !== 0) this.moment -= deposit[c] * this.grid.zs[Math.floor(nodes[c] / layer)]
     }
-    for (let c = 0; c < nodes.length; c++) if (deposit[c] !== 0) this.neutralize(carriers, nodes[c], deposit[c])
-    return charge
+    // A residual after cancellation can be smaller than one Float32 rounding
+    // interval on every carrier. Such an IC stage did not discharge the cloud.
+    let changed = false
+    for (let c = 0; c < nodes.length; c++) {
+      if (deposit[c] !== 0 && this.neutralize(carriers, nodes[c], deposit[c])) changed = true
+    }
+    return grounded || changed ? charge : 0
   }
 
   /**
@@ -414,7 +419,13 @@ export class Lightning {
     const z = Math.floor(i / this.grid.layer), perKg = q / (this.air[z] * this.grid.dx * this.grid.dy * this.grid.hz[z])
     let opposite = 0
     for (const c of carriers) if (c[i] * q < 0) opposite -= c[i] * Math.sign(q)
-    if (opposite <= 0) return
-    for (const c of carriers) if (c[i] * q < 0) c[i] += perKg * Math.abs(c[i]) / opposite
+    if (opposite <= 0) return false
+    let changed = false
+    for (const c of carriers) if (c[i] * q < 0) {
+      const before = c[i]
+      c[i] += perKg * Math.abs(before) / opposite
+      if (c[i] !== before) changed = true
+    }
+    return changed
   }
 }

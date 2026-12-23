@@ -18,7 +18,7 @@ import { hailFallSpeed, hailMaxDiameter, hailProcesses, N0H, RHO_H, wetGrowing }
 import { CRYSTAL_MASS, fragmentsPerKg, freezeRain, iceProcesses, N0S, RHO_S, saturationAdjustMixed, settleCrystals, snowFallSpeed, snowProcesses, SPLINTERS, splintering } from './ice'
 import { exponentialMeanMass, fallSpeeds, fallSpeedZ, G1, RAIN_MIN, type RainBreakup, rain2mProcesses, rainNumberChange } from './rain2m'
 import { densityOf, GRAUPEL_2M, HAIL_2M, ICE2M_MIN, type IceClass, ice2mProcesses, largestDiameter, momentSpeed, oneMomentDropNumber, reflectivityFactor, rimerMoments } from './ice2m'
-import { applyIceCell, ICE_STRIDE, type Ice2mBatch, type IcePhase } from './ice2m-batch'
+import { applyIceCell, type Ice2mBatch, type IcePhase } from './ice2m-batch'
 import { fallSpeed, interceptOf, N0_MP, qsatP, type RainIntercept, rainProcesses, saturationAdjust } from './microphysics'
 import { PressureSolver } from './pressure'
 import { dragCoefficient, LONGWAVE_LOSS, surfaceFluxes } from './surface'
@@ -1272,7 +1272,7 @@ export class AtmosphereModel implements TaskModel {
    * with the results of the first pass still in place. Never repeat rain, freezing or snow. */
   async runBatchedIce(dt: number, batch: Ice2mBatch, solve: () => Promise<Float32Array>) {
     if (!this.canBatchIce()) throw new Error('Incompatible ice configuration')
-    if (batch.cells.length !== ICE_STRIDE * this.grid.n) {
+    if (batch.cells.length !== batch.stride * this.grid.n) {
       this.runPhysics(dt, true)
       return 'Incompatible ice batch'
     }
@@ -1643,7 +1643,7 @@ export class AtmosphereModel implements TaskModel {
             if (fields2m) {
               // Two-moment graupel and hail (ice2m.ts): their own rain drops in and out.
               wet2m = icePass?.phase === 'resume' && icePass.result
-                ? applyIceCell(fields2m, i, icePass.result)
+                ? applyIceCell(fields2m, i, icePass.result, icePass.batch.stride)
                 : ice2mProcesses(fields2m, i, exner, p, rhoZ, dt, rain2m ? undefined : intercept)
               cold[i] += wet2m.cooling
               if (budget) { bGraupel![i] += theta[i] - mark; given += theta[i] - mark; mark = theta[i] }
@@ -1659,22 +1659,29 @@ export class AtmosphereModel implements TaskModel {
               if (rain2m) rainNumberChange(rain, rainNumber, i, rainMark, rhoZ, hailMass)
               if (budget) { bHail![i] += theta[i] - mark; given += theta[i] - mark }
             }
-            // Crystals aggregated or collected by snow, graupel and hail go with their mass.
-            if (iceBefore > 0) iceNumber[i] *= ice[i] / iceBefore
-            // Secondary ice: rime splintering at -3…-8 °C (the droplets the snow, graupel and hail froze on throw off
-            // crystals) and the raindrops shattering as they freeze into graupel (on their own or on graupel).
-            const splinters = splintering(theta[i] * exner - 273.15) * SPLINTERS * Math.max(0, cloudBefore - cloud[i])
-              + (rainFrozen > 0 ? fragmentsPerKg((Math.PI * RHO_W * N0R / (rhoZ * rainBefore)) ** .25) * rainFrozen : 0)
-            if (splinters > 0) {
-              // The splinters' mass from the rimers (graupel, then snow): a tiny share of the frozen water (350 per mg weigh 0.035 %).
-              const fromG = Math.min(graupel[i], splinters * CRYSTAL_MASS), fromS = Math.min(snow[i], splinters * CRYSTAL_MASS - fromG)
-              graupel[i] -= fromG; snow[i] -= fromS; ice[i] += fromG + fromS; iceNumber[i] += (fromG + fromS) / CRYSTAL_MASS
+            if (!(icePass?.phase === 'resume' && icePass.result && icePass.batch.secondary)) {
+              // Crystals aggregated or collected by snow, graupel and hail go with their mass.
+              if (iceBefore > 0) iceNumber[i] *= ice[i] / iceBefore
+              // Secondary ice: rime splintering at -3…-8 °C (the droplets the snow, graupel and hail froze on throw off
+              // crystals) and the raindrops shattering as they freeze into graupel (on their own or on graupel).
+              const splinters = splintering(theta[i] * exner - 273.15) * SPLINTERS * Math.max(0, cloudBefore - cloud[i])
+                + (rainFrozen > 0 ? fragmentsPerKg((Math.PI * RHO_W * N0R / (rhoZ * rainBefore)) ** .25) * rainFrozen : 0)
+              if (splinters > 0) {
+                // The splinters' mass from the rimers (graupel, then snow): a tiny share of the frozen water (350 per mg weigh 0.035 %).
+                const fromG = Math.min(graupel[i], splinters * CRYSTAL_MASS), fromS = Math.min(snow[i], splinters * CRYSTAL_MASS - fromG)
+                graupel[i] -= fromG; snow[i] -= fromS; ice[i] += fromG + fromS; iceNumber[i] += (fromG + fromS) / CRYSTAL_MASS
+              }
             }
-            // Saturation adjustment: water saturation down to -38 °C (supercooled droplets), ice saturation below.
-            mark = theta[i]
-            cond = saturationAdjustMixed(theta, q, cloud, ice, i, exner, p, iceNumber)
-            if (budget) { bCond![i] += theta[i] - mark; given += theta[i] - mark }
-            settleCrystals(ice, iceNumber, i)
+            if (icePass?.phase === 'resume' && icePass.result && icePass.batch.mixed) {
+              // Only evaporation contributes to the cold tracer. Budgets disable batching.
+              cond = -icePass.result[i * icePass.batch.stride + 16]
+            } else {
+              // Saturation adjustment: water saturation down to -38 °C (supercooled droplets), ice saturation below.
+              mark = theta[i]
+              cond = saturationAdjustMixed(theta, q, cloud, ice, i, exner, p, iceNumber)
+              if (budget) { bCond![i] += theta[i] - mark; given += theta[i] - mark }
+              settleCrystals(ice, iceNumber, i)
+            }
             if (electric) {
               // The charge follows the water the microphysics moved between the carriers, then the rebounding
               // graupel-crystal collisions separate new charge (graupel-hail gains it, ice-snow the opposite).

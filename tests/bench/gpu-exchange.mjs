@@ -103,7 +103,7 @@ function accumulate(differences, reference, model, initial) {
   }
 }
 
-export async function measureExchange(id, useIce = false) {
+export async function measureExchange(id, useIce = false, secondary = false, mixed = false) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   const info = adapter?.info
   if (!info || info.isFallbackAdapter || /swiftshader|warp|llvmpipe|software|basic render/i.test([info.vendor, info.architecture, info.description].join(' '))) {
@@ -118,6 +118,12 @@ export async function measureExchange(id, useIce = false) {
   const initial = make()
   if (!initial.ice2m() || !initial.rain2m() || !initial.gpuMixing()) throw new Error('Expected GPU-compatible 2M state')
   const dyn = await GpuDynamics.fromAdapter(initial.grid, initial.env, adapter)
+  if (new URLSearchParams(location.search).has('trajectory')) {
+    try {
+      const { trajectory } = await import('./gpu-trajectory.mjs')
+      return await trajectory(id, initial, make(), dyn)
+    } finally { dyn.device.destroy() }
+  }
   const samples = [], differences = {}, againstCpu = {}, againstGpu = {}
   const startWater = waterBudget(initial), startCharge = chargeBudget(initial)
   const budget = m => ({
@@ -125,30 +131,39 @@ export async function measureExchange(id, useIce = false) {
     chargeDriftC: chargeBudget(m).remainder - startCharge.remainder,
     flashes: { ...m.flashCount },
   })
-  let ice
+  let ice, g4
+  const againstG4 = {}
   try {
     if (useIce) {
       if (!initial.canBatchIce()) throw new Error('Expected GPU-compatible 2M ice state')
       const { GpuIce2m } = await import('../../src/gpu/ice2m-pass')
-      ice = await GpuIce2m.create(dyn.device, initial.grid)
+      ice = await GpuIce2m.create(dyn.device, initial.grid, secondary, mixed)
+      if (secondary) g4 = await GpuIce2m.create(dyn.device, initial.grid)
     }
     for (let pair = -3; pair < 11; pair++) {
       const cpu = make(), gpu = make(), candidate = useIce ? make() : null
-      let cpuMs, row, iceRow
+      const baseline = g4 ? make() : null
+      let cpuMs, row, iceRow, g4Row
       const runCpu = () => {
         const start = now()
         cpu.step(DT)
         cpuMs = now() - start
       }
-      // Keep G3 and G4 consecutive and alternate their order. G3 alone still pairs with the CPU.
+      // Alternate the adjacent pair G4/G5 (or G3/G4 without secondary ice).
       if (candidate || !(pair % 2)) runCpu()
+      if (baseline) row = await trace(gpu, dyn)
       if (candidate && pair % 2) iceRow = await trace(candidate, dyn, ice)
-      row = await trace(gpu, dyn)
+      if (baseline) g4Row = await trace(baseline, dyn, g4)
+      else row = await trace(gpu, dyn)
       if (candidate && !(pair % 2)) iceRow = await trace(candidate, dyn, ice)
       if (!candidate && pair % 2) runCpu()
       if (pair < 0) continue
       const budgets = candidate ? { cpu: budget(cpu), gpu: budget(gpu), candidate: budget(candidate) } : undefined
-      samples.push({ cpuMs, ...row, candidate: iceRow, budgets })
+      if (baseline) {
+        budgets.g4 = budget(baseline)
+        accumulate(againstG4, baseline, candidate, initial)
+      }
+      samples.push({ cpuMs, ...row, g4: g4Row, candidate: iceRow, budgets })
       accumulate(differences, cpu, gpu, initial)
       if (candidate) {
         accumulate(againstCpu, cpu, candidate, initial)
@@ -157,8 +172,9 @@ export async function measureExchange(id, useIce = false) {
     }
     const { nx, ny, nz, dx } = initial.grid
     return { adapter: dyn.adapter, browser: navigator.userAgent, nx, ny, nz, dx, time: initial.time, dt: DT,
-      samples, differences, iceStep: useIce ? { againstCpu, againstGpu } : undefined }
+      samples, differences, iceStep: useIce ? { secondary, mixed, againstCpu, againstGpu, againstG4: secondary ? againstG4 : undefined } : undefined }
   } finally {
+    g4?.destroy()
     ice?.destroy()
     dyn.device.destroy()
   }

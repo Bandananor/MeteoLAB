@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { AtmosphereModel, createGrid, DT } from '../core'
 import { SUMMER_DAY } from '../core/fixtures'
 import { ice2mProcesses, type Ice2mFields } from '../core/ice2m'
-import { ICE_STRIDE, Ice2mBatch } from '../core/ice2m-batch'
+import { Ice2mBatch } from '../core/ice2m-batch'
 import { STATE_COLUMNS, STATE_FIELDS } from '../core/state'
 import type { GpuDynamics } from './dynamics'
 import { gpuStep } from './step'
@@ -41,7 +41,7 @@ function dispatch(m: AtmosphereModel, batch: Ice2mBatch) {
   const result = batch.cells.slice()
   const f = Object.fromEntries(fields.map(k => [k, m[k].slice()])) as unknown as Ice2mFields
   for (let i = 0; i < grid.n; i++) {
-    const k = i * ICE_STRIDE, z = Math.floor(i / grid.layer)
+    const k = i * batch.stride, z = Math.floor(i / grid.layer)
     if (fields.some((name, j) => result[k + j] !== f[name][i]) || result[k + 15] !== -1) {
       throw new Error('Invalid post-snow input')
     }
@@ -104,3 +104,67 @@ it.each(['skipped cell', 'bad number', 'bad volume', 'bad drops', 'added water',
     expect(failed).toContain(failure === 'device loss' ? 'device lost' : failure === 'wrong size' ? 'Incompatible' : 'cell ' + (grid.n - 1))
     sameState(m, reference)
   })
+
+it('replays secondary ice once if the last GPU cell loses retained crystals', async () => {
+  const m = storm(), cpu = storm(), batch = new Ice2mBatch(grid.n, true)
+  m.iceNumber.fill(1e5)
+  cpu.iceNumber.fill(1e5)
+  cpu.runPhysics(DT, true)
+  const failure = await m.runBatchedIce(DT, batch, async () => {
+    const out = dispatch(m, batch)
+    for (let k = 0; k < out.length; k += batch.stride) {
+      const before = batch.cells[k + 16]
+      if (before > 0) out[k + 4] *= out[k + 3] / before
+      out[k + 16] = out[k + 3]
+      out[k + 17] = out[k + 8]
+    }
+    const last = out.length - batch.stride
+    expect(out[last + 4]).toBeGreaterThan(0)
+    out[last + 4] = 0
+    return out
+  })
+  expect(failure).toContain('Invalid GPU secondary ice at cell ' + (grid.n - 1))
+  sameState(m, cpu)
+})
+
+it('rejects a graupel loss that did not feed secondary ice', () => {
+  const batch = new Ice2mBatch(1, true)
+  batch.cells[0] = 270
+  batch.cells[3] = .001
+  const out = batch.cells.slice()
+  out[16] = out[3]
+  out[17] = .0001
+  expect(() => batch.validate(out)).toThrow('Invalid GPU secondary ice')
+})
+
+it('replays the entire mixed pass once after impossible evaporation in the last cell', async () => {
+  const m = storm(), cpu = storm(), batch = new Ice2mBatch(grid.n, true, true)
+  cpu.runPhysics(DT, true)
+  const failure = await m.runBatchedIce(DT, batch, async () => {
+    const out = dispatch(m, batch)
+    for (let k = 0; k < out.length; k += batch.stride) {
+      out[k + 4] = out[k + 3] > 1e-12 ? out[k + 3] / 1e-10 : 0
+      out[k + 16] = 0
+      out[k + 17] = out[k + 8]
+    }
+    const last = out.length - batch.stride
+    out[last + 16] = out[last + 1] + .001
+    return out
+  })
+  expect(failure).toContain('Invalid GPU mixed adjustment at cell ' + (grid.n - 1))
+  sameState(m, cpu)
+})
+
+it('rejects impossible evaporation and unbounded crystal counts after adjustment', () => {
+  const batch = new Ice2mBatch(1, true, true)
+  batch.cells.set([270, .002, 0, .001, 2e6])
+  const out = batch.cells.slice()
+  out[16] = .003
+  expect(() => batch.validate(out)).toThrow('Invalid GPU mixed adjustment')
+  out[16] = .001
+  expect(() => batch.validate(out)).not.toThrow()
+  for (const n of [0, 2e9]) {
+    out[4] = n
+    expect(() => batch.validate(out)).toThrow('Invalid GPU mixed adjustment')
+  }
+})

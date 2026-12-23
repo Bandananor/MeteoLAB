@@ -9,8 +9,21 @@ const [chrome, ...flags] = process.argv.slice(2)
 const rainTiming = process.env.METEOLAB_RAIN_TIMING === '1'
 // METEOLAB_EXCHANGE_SNAPSHOT=<2M snapshot> runs a paired hardware benchmark.
 const snapshot = process.env.METEOLAB_EXCHANGE_SNAPSHOT
-// METEOLAB_ICE_STEP=1 compares the experimental G4 step with both CPU and G3.
-const iceStep = process.env.METEOLAB_ICE_STEP === '1'
+// METEOLAB_ICE_STEP=1 selects G4, 2 adds secondary ice, 3 also adjusts saturation and crystal number. All compare with CPU and G3.
+// Run two uninterrupted trajectories from Classic T+40 instead of resetting each step.
+const lightning = process.env.METEOLAB_ICE_TRAJECTORY === 'p3'
+const lightningSteps = Number(process.env.METEOLAB_FLASH_STEPS ?? 10)
+if (lightning && (!Number.isInteger(lightningSteps) || lightningSteps < 1 || lightningSteps > 200)) {
+  throw new Error('METEOLAB_FLASH_STEPS must be an integer from 1 to 200')
+}
+const icMode = process.env.METEOLAB_IC_AUDIT
+if (icMode && (!['control', 'paired'].includes(icMode) || process.env.METEOLAB_ICE_TRAJECTORY !== '1')) {
+  throw new Error('Use METEOLAB_IC_AUDIT=control or paired with METEOLAB_ICE_TRAJECTORY=1')
+}
+const trajectory = lightning || process.env.METEOLAB_ICE_TRAJECTORY === '1'
+const mixed = trajectory || process.env.METEOLAB_ICE_STEP === '3'
+const secondary = mixed || process.env.METEOLAB_ICE_STEP === '2'
+const iceStep = secondary || process.env.METEOLAB_ICE_STEP === '1'
 if (iceStep && !snapshot) throw new Error('Set METEOLAB_EXCHANGE_SNAPSHOT for the G4 step')
 // METEOLAB_ICE_STAGE=<post-snow.json.gz> checks the isolated 2M graupel/hail kernel.
 const iceStage = process.env.METEOLAB_ICE_STAGE
@@ -21,11 +34,18 @@ if (!chrome) throw new Error('Usage: node tools/gpucheck.mjs <Chrome executable>
 function validate(result) {
   if (result.unavailable) throw new Error(`WebGPU unavailable: ${result.unavailable}`)
   if (result.error || result.stepFailed) throw new Error(result.error || result.stepFailed)
+  if (trajectory) {
+    const run = result.exchange
+    const expected = lightning ? lightningSteps : 200
+    if (run?.steps !== expected || run.time !== 2400 + expected * 3 || run.dispatches?.length !== 2 || run.dispatches.some(n => n !== expected)) throw new Error('Incomplete ice trajectory')
+    console.log(JSON.stringify(run))
+    return
+  }
   if (iceStage) {
     const stage = result.iceStage
-    if (!stage?.storm || !stage.probes) throw new Error('Missing ice stage results')
+    if (!stage?.storm || !stage.probes || !stage.secondary || !stage.mixed) throw new Error('Missing ice stage results')
     console.log(JSON.stringify(stage))
-    for (const test of [stage.storm, stage.probes]) {
+    for (const test of [stage.storm, stage.probes, stage.secondary, stage.mixed]) {
       if (!test.nodes || test.flagMismatches !== 0 || Object.keys(test.fields).length !== 15) throw new Error('Ice stage coverage or wet flags')
       for (const [key, row] of Object.entries(test.fields)) {
         if (!Number.isFinite(row.relative) || row.relative > 5e-3) throw new Error(key + ' outside ice stage tolerance: ' + row.relative)
@@ -42,9 +62,14 @@ function validate(result) {
     if (samples.length !== 11 || (iceStep && samples.some(s => !s.candidate?.ice?.down))) throw new Error('Incomplete exchange run')
     const comparisons = { g3Cpu: differences }
     if (iceStep) {
-      comparisons.g4Cpu = result.exchange.iceStep?.againstCpu
-      comparisons.g4G3 = result.exchange.iceStep?.againstGpu
-      for (const sample of samples) for (const name of ['cpu', 'gpu', 'candidate']) {
+      if (result.exchange.iceStep?.secondary !== secondary || result.exchange.iceStep.mixed !== mixed) throw new Error('Wrong ice step')
+      comparisons[secondary ? 'g5Cpu' : 'g4Cpu'] = result.exchange.iceStep?.againstCpu
+      comparisons[secondary ? 'g5G3' : 'g4G3'] = result.exchange.iceStep?.againstGpu
+      if (secondary) {
+        if (samples.some(s => !s.g4?.ice?.down)) throw new Error('Missing G4 reference')
+        comparisons.g5G4 = result.exchange.iceStep.againstG4
+      }
+      for (const sample of samples) for (const name of secondary ? ['cpu', 'gpu', 'g4', 'candidate'] : ['cpu', 'gpu', 'candidate']) {
         const b = sample.budgets?.[name]
         if (!Number.isFinite(b?.waterDriftKg) || !Number.isFinite(b?.chargeDriftC)) throw new Error('Invalid step budget ' + name)
       }
@@ -110,6 +135,15 @@ const server = await createServer({
           res.end(data)
         } catch (error) { next(error) }
       })
+      if (trajectory) middlewares.use('/' + snapshotId + '-sample', async (req, res) => {
+        if (req.method !== 'POST') { res.writeHead(405).end(); return }
+        try {
+          let body = ''
+          for await (const chunk of req) body += chunk
+          console.log(JSON.stringify(JSON.parse(body)))
+          res.writeHead(204).end()
+        } catch (error) { res.writeHead(400).end(); fail(error) }
+      })
       middlewares.use('/__gpucheck', async (req, res) => {
         if (req.method !== 'POST') { res.writeHead(405).end(); return }
         try {
@@ -137,7 +171,7 @@ try {
   browser = spawn(chrome, [
     '--headless=new', '--enable-unsafe-webgpu', ...(rainTiming || snapshotId ? ['--enable-gpu'] : ['--use-webgpu-adapter=swiftshader']),
     '--no-first-run', `--user-data-dir=${profile}`, ...flags,
-    snapshotId ? url + (iceStage ? '&iceStage=' : '&exchange=') + snapshotId + (iceStep ? '&iceStep=1' : '') : url,
+    snapshotId ? url + (iceStage ? '&iceStage=' : '&exchange=') + snapshotId + (lightning ? '&trajectory=p3&flashSteps=' + lightningSteps : trajectory ? '&trajectory' + (icMode ? '&ic=' + icMode : '') : '') + (mixed ? '&iceStep=3' : secondary ? '&iceStep=2' : iceStep ? '&iceStep=1' : '') : url,
   ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
   browser.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
   browser.on('error', fail)
@@ -145,7 +179,7 @@ try {
     fail(new Error(`Chrome closed before the benchmark reported (exit ${code})`))
     resolve()
   }))
-  timer = setTimeout(() => fail(new Error('Timed out waiting for the WebGPU benchmark')), 180_000)
+  timer = setTimeout(() => fail(new Error('Timed out waiting for the WebGPU benchmark')), trajectory ? 600_000 : 180_000)
   validate(await report)
 } catch (error) {
   console.error(error)

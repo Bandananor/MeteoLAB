@@ -22,7 +22,7 @@ export const CRYSTAL_MASS = 1e-12, MAX_CRYSTAL_MASS = 9.4e-10
 /** Bulk density of a cloud-ice crystal for its size (solid spheres), kg/m³. */
 const RHO_I = 900
 /** Cloud droplets per m³ that homogeneous freezing turns into as many crystals: droplets of 20 µm (charge.ts DROPLET_SIZE) of the frozen water. */
-const DROPLET_MASS = Math.PI / 6 * 1000 * 20e-6 ** 3
+export const DROPLET_MASS = Math.PI / 6 * 1000 * 20e-6 ** 3
 /**
  * Rime splintering (Hallett & Mossop 1974): 350 splinters per milligram of rime at -5 °C, falling to none at -3 and
  * -8 °C (Cotton et al. 1986), per kg of rime.
@@ -151,8 +151,13 @@ export function iceProcesses(theta: Float32Array, q: Float32Array, ice: Float32A
   if (limit > 0 && lacking > 0) { change = Math.min(limit, lacking * CRYSTAL_MASS); number[i] += change / CRYSTAL_MASS }
   const qi = ice[i] + change, n = number[i]
   if (qi > 1e-12 && n > 0) {
-    if (q[i] > qsi) change += Math.min(n * koenigGrowth(tc, qi / n) * (q[i] - qsi) / (qsatP(tc, p) - qsi) * dt, limit - change)
-    else {
+    if (q[i] > qsi) {
+      // Near 0 C the saturation fits cross. If the reference gap vanishes
+      // or inverts, q > qsi already implies water saturation. Use Koenig's
+      // water-saturated rate without an undefined supersaturation multiplier.
+      const gap = qsatP(tc, p) - qsi, rate = n * koenigGrowth(tc, qi / n)
+      change += Math.min((gap > 0 ? rate * (q[i] - qsi) / gap : rate) * dt, limit - change)
+    } else {
       const a = LS * LS / (KA * RV * tk * tk), b = 1 / (rho * qsi * PSI)
       const lost = Math.min(qi, n * 2 * Math.PI * crystalSize(qi, n * rho, rho) * (1 - q[i] / qsi) / (a + b) * dt)
       change -= lost; number[i] *= 1 - lost / qi
