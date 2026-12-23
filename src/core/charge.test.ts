@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { chargingRate, collisionCharge, criticalRar, crystalDiameter, crystalNumber, inductiveRate, MAX_COLLISION_CHARGE, transferCharge } from './charge'
 
 describe('electrification (2.3): non-inductive charging and charge carried with the water', () => {
+  it.each([[0, .001], [5, .001], [-15, 0]])('allows omitting 2M moments at %s C and cloud %s kg/kg', (tc, cloud) => {
+    const rimer = { n: 100, d1: .2, d2: .0004, fall: 5, d2v: .002 }
+    for (const moments of [undefined, [rimer, rimer] as const]) {
+      for (const scheme of ['tak', 'sp98'] as const) {
+        expect(chargingRate(tc, .8, cloud, .0002, .0003, .002, .001, 1, false, false, 1e5, scheme, moments)).toBe(0)
+      }
+      expect(inductiveRate(tc, .8, cloud, .002, .001, 5e4, 1e-9, false, false, moments)).toBe(0)
+    }
+  })
+
   it('the critical rime accretion rate of Saunders and Peck (1998): ~1.1 g/m²/s at -7 °C, rising to ~3.4 at -24 °C', () => {
     expect(criticalRar(-7.35)).toBeCloseTo(1.14, 2); expect(criticalRar(-10)).toBeCloseTo(1.19, 2); expect(criticalRar(-15)).toBeCloseTo(1.65, 2)
     for (let t = -8; t >= -23; t--) expect(criticalRar(t)).toBeGreaterThan(criticalRar(t + 1))

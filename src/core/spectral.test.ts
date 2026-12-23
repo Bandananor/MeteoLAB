@@ -5,6 +5,28 @@ let seed = 12345
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - .5
 
 describe('FFT', () => {
+  for (const sign of [-1, 1] as const) it(`preserves terminal sums and signed zeros for sign ${sign}`, () => {
+    for (const n of [2, 5]) {
+      const fft = new FFT(n)
+      for (const values of [[-0, 0, -0, -0, 0], [1e16, 1, -1e16, 3, -2]]) {
+        const re = Float64Array.from(values.slice(0, n)), im = re.slice().reverse()
+        const x = re.slice(), y = im.map(v => sign > 0 ? -v : v)
+        fft.transform(re, im, sign)
+        for (let k = 0; k < n; k++) {
+          let a = x[0], b = y[0]
+          for (let q = 1; q < n; q++) {
+            const angle = 2 * Math.PI * (n === 2 ? 0 : k * q % n) / n
+            const c = Math.cos(angle), s = -Math.sin(angle)
+            const r = x[q] * c - y[q] * s, i = x[q] * s + y[q] * c
+            if (n === 2 && k === 1) { a -= r; b -= i }
+            else { a += r; b += i }
+          }
+          expect(re[k]).toBe(a); expect(im[k]).toBe(sign > 0 ? -b : b)
+        }
+      }
+    }
+  })
+
   // All small lengths (primes, powers of 2 and 4, mixed) and the model's grid sizes.
   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 32, 40, 64, 80]) it(`matches the direct DFT for n = ${n}, both ways`, () => {
     const re = Float64Array.from({ length: n }, random), im = Float64Array.from({ length: n }, random), fRe = re.slice(), fIm = im.slice()

@@ -141,6 +141,8 @@ export class Lightning {
   fromGround = 0
   /** Charge moment change of the flash being grown, C m. */
   private moment = 0
+  // Only valid within one discharge. The caller can replace charges between steps.
+  private fieldDirty = true
   /**
    * Charge the air has lost by conduction (to the ground and the upper atmosphere) and gained from the corona since the
    * start, C: > 0 when it lost positive charge.
@@ -227,8 +229,22 @@ export class Lightning {
   /** Fills `rho` from the carriers (C/kg) and solves for `phi`. */
   solve(carriers: readonly ArrayLike<number>[]) {
     const { nz, layer } = this.grid
-    for (let z = 0, i = 0; z < nz; z++) for (let e = i + layer; i < e; i++) { let s = 0; for (const c of carriers) s += c[i]; this.rho[i] = s * this.air[z] }
+    if (carriers.length === 4) {
+      // Keep the scalar sum order, including the initial +0 for signed zeros.
+      const [ice, graupel, rain, air] = carriers
+      for (let z = 0, i = 0; z < nz; z++) {
+        const density = this.air[z]
+        for (let e = i + layer; i < e; i++) this.rho[i] = (0 + ice[i] + graupel[i] + rain[i] + air[i]) * density
+      }
+    } else {
+      for (let z = 0, i = 0; z < nz; z++) for (let e = i + layer; i < e; i++) {
+        let sum = 0
+        for (const c of carriers) sum += c[i]
+        this.rho[i] = sum * this.air[z]
+      }
+    }
     this.solver.solve(this.rho, this.phi)
+    this.fieldDirty = false
   }
 
   /** The node (interior levels, not those that failed this step) where |E| / Einit is largest, and that ratio (from the last solve). */
@@ -262,7 +278,7 @@ export class Lightning {
     const flashes: Flash[] = [], stamp = ++this.flashId
     this.rng = mulberry32(this.seed ^ Math.imul(Math.round(time * 10), 0x9E3779B1))
     for (let k = 0; k <= limit; k++) {
-      this.solve(carriers)
+      if (k === 0 || this.fieldDirty) this.solve(carriers)
       if (k === limit) break
       const [start, ratio] = this.strongest(stamp)
       if (ratio <= 1) break
@@ -338,7 +354,7 @@ export class Lightning {
       if (ground < 0 && !event) break
       if (nodes.length >= MAX_CHANNEL) break
       // The field of the charge as it now stands; before the contact the channel stays neutral on it.
-      this.solve(carriers)
+      if (this.fieldDirty) this.solve(carriers)
       if (ground < 0) { sum = 0; for (const i of nodes) sum += this.phi[i]; potential = sum / nodes.length }
     }
     const flash: Flash = { time, kind: ground >= 0 ? 'CG' : 'IC', start, nodes: Int32Array.from(nodes), parent: Int32Array.from(parent), polarity: Int8Array.from(polarity), potential: ground >= 0 ? before : potential, charge: ground >= 0 ? lowered : neutralized, ground, moment: ground >= 0 ? this.moment : 0 }
@@ -386,6 +402,7 @@ export class Lightning {
     for (let c = 0; c < nodes.length; c++) {
       if (deposit[c] !== 0 && this.neutralize(carriers, nodes[c], deposit[c])) changed = true
     }
+    if (changed) this.fieldDirty = true
     return grounded || changed ? charge : 0
   }
 

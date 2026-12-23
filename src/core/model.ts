@@ -1690,8 +1690,12 @@ export class AtmosphereModel implements TaskModel {
               if (cNow[0] !== 0 || cNow[1] !== 0 || cNow[2] !== 0 || cNow[3] !== 0) transferCharge(cNow, before, after)
               const tc = theta[i] * exner - 273.15
               const wetG = ice2m ? wet2m.wetG : wetGrowing(graupel[i], N0G, RHO_G, tc, q[i], p, rhoZ, cloud[i], rain[i], ice[i], snow[i]), wetH = ice2m ? wet2m.wetH : wetGrowing(hail[i], N0H, RHO_H, tc, q[i], p, rhoZ, cloud[i], rain[i], ice[i], snow[i])
-              // Two-moment graupel and hail charge by their own distributions (ice2m.ts rimerMoments).
-              const moments = ice2m ? [rimerMoments(GRAUPEL_2M, graupel[i], this.graupelNumber[i], this.graupelVolume[i], rhoZ), rimerMoments(HAIL_2M, hail[i], this.hailNumber[i], this.hailVolume[i], rhoZ)] as const : undefined
+              // Both charging rates return zero without supercooled liquid.
+              // Charge transfer above still runs when a carrier disappears.
+              const moments = ice2m && tc < 0 && cloud[i] > 0 ? [
+                rimerMoments(GRAUPEL_2M, graupel[i], this.graupelNumber[i], this.graupelVolume[i], rhoZ),
+                rimerMoments(HAIL_2M, hail[i], this.hailNumber[i], this.hailVolume[i], rhoZ),
+              ] as const : undefined
               const separated = chargingRate(tc, rhoZ, cloud[i], ice[i], snow[i], graupel[i], hail[i], this.snowFall[i], wetG, wetH, iceNumber[i] * rhoZ, undefined, moments) * dt / rhoZ
               // Inductive charging in the field: the graupel-hail gains what the rebounding droplets take away.
               const induced = inductiveRate(tc, rhoZ, cloud[i], graupel[i], hail[i], this.fieldZ[i], (cNow[1] + separated) * rhoZ, wetG, wetH, moments) * dt / rhoZ

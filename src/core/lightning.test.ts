@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Environment } from './environment'
 import { QUIET } from './fixtures'
 import { createGrid, DEFAULT_GRID } from './grid'
@@ -28,6 +28,29 @@ function total(carriers: Float32Array[]) {
 }
 
 describe('lightning (2.3 step 3)', () => {
+  it('reuses the field after an empty attempt but refreshes it on the next step', () => {
+    const l = new Lightning(grid, air, 7), carriers = storm([])
+    const solve = vi.spyOn(l, 'solve')
+    vi.spyOn(l, 'strongest').mockReturnValueOnce([grid.layer, 1.01])
+    expect(l.discharge(carriers, 0)).toEqual([])
+    expect(solve).toHaveBeenCalledTimes(1)
+    carriers[0][grid.layer] = 1e-12
+    l.discharge(carriers, 3, 0)
+    expect(solve).toHaveBeenCalledTimes(2)
+    expect(l.rho[grid.layer]).toBe(carriers[0][grid.layer] * air[1])
+  })
+
+  it('leaves the exact four-carrier field after the final ground flash', () => {
+    const l = new Lightning(grid, air, 7), carriers = storm([[9000, 3], [6500, -3]])
+    const [flash] = l.discharge(carriers, 0, 1)
+    expect(flash.kind).toBe('CG')
+    const rho = l.rho.slice(), phi = l.phi.slice()
+    // Force a fresh solve through the general carrier loop.
+    l.solve([...carriers, new Float32Array(grid.n)])
+    expect(l.rho.every((v, i) => Object.is(v, rho[i]))).toBe(true)
+    expect(l.phi.every((v, i) => Object.is(v, phi[i]))).toBe(true)
+  })
+
   it('rejects an IC transfer lost to Float32 rounding but keeps the same charge on weaker carriers', () => {
     const l = new Lightning(grid, air, 7)
     const a = grid.layer, b = a + 1, tiny = 2 ** -53

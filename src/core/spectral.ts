@@ -37,6 +37,27 @@ export class FFT {
 
   private work(out: number, re: Float64Array, im: Float64Array, src: number, stride: number, f: number) {
     const p = this.factors[f], m = this.factors[f + 1], oRe = this.outRe, oIm = this.outIm
+    // Common terminal butterflies (32 = 4*4*2, 40 = 4*2*5). Read the strided
+    // inputs directly and retain the generic sum order, including signed zeros.
+    if (m === 1 && p === 2) {
+      const r = re[src + stride], i = im[src + stride], xr = r - i * -0, xi = r * -0 + i
+      oRe[out] = re[src] + xr; oIm[out] = im[src] + xi
+      oRe[out + 1] = re[src] - xr; oIm[out + 1] = im[src] - xi
+      return
+    }
+    if (m === 1 && p === 5) {
+      const c = this.twRe, s = this.twIm, n = this.n
+      const r0 = re[src], r1 = re[src + stride], r2 = re[src + 2 * stride], r3 = re[src + 3 * stride], r4 = re[src + 4 * stride]
+      const i0 = im[src], i1 = im[src + stride], i2 = im[src + 2 * stride], i3 = im[src + 3 * stride], i4 = im[src + 4 * stride]
+      for (let k = 0, t = 0; k < 5; k++, t += stride) {
+        let u = t + t; if (u >= n) u -= n
+        let v = u + t; if (v >= n) v -= n
+        let w = v + t; if (w >= n) w -= n
+        oRe[out + k] = r0 + (r1 * c[t] - i1 * s[t]) + (r2 * c[u] - i2 * s[u]) + (r3 * c[v] - i3 * s[v]) + (r4 * c[w] - i4 * s[w])
+        oIm[out + k] = i0 + (r1 * s[t] + i1 * c[t]) + (r2 * s[u] + i2 * c[u]) + (r3 * s[v] + i3 * c[v]) + (r4 * s[w] + i4 * c[w])
+      }
+      return
+    }
     if (m === 1) for (let k = 0; k < p; k++) { oRe[out + k] = re[src + k * stride]; oIm[out + k] = im[src + k * stride] }
     else for (let k = 0; k < p; k++) this.work(out + k * m, re, im, src + k * stride, stride * p, f + 2)
     const n = this.n, twRe = this.twRe, twIm = this.twIm, sRe = this.scrRe, sIm = this.scrIm
